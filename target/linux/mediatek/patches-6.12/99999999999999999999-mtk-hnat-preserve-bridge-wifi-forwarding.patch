@@ -1,41 +1,48 @@
-Subject: [PATCH] net: mediatek: keep bridge transit on its selected Wi-Fi port
+Subject: [PATCH] net: mediatek: preserve the bridge domain for Wi-Fi egress
 
-The WHNAT hook moves the bridge local-out callback to bridge postrouting.
-Forwarded packets then also reach its CPU-to-Wi-Fi path. Ethernet ingress
-on a transparent bridge can lack the interface classification from the
-IPv4/IPv6 hooks. Treating those packets as CPU output steals them from
-the selected bridge port and reinjects them on the PPE device.
+WHNAT moves its local-out hook to bridge postrouting, which also sees
+forwarded traffic. CPU-to-Wi-Fi reinjection labels the packet with a
+private VLAN and receives it back on ppd_dev, a port chosen on br-lan.
+A native controller WLAN can instead be bridged to the uplink. Both
+DHCP replies forwarded from Ethernet and locally generated management
+replies must reach the Wi-Fi port selected on that bridge.
 
-Bridge postrouting has no input device in the hook state. Use the skb
-ingress index to identify frames received on a port of the same bridge.
-Bypass CPU-to-Wi-Fi reinjection for those frames and let the bridge
-deliver them to the selected port.
+Only use CPU reinjection for local output to a registered WHNAT device
+when the PPE return port can forward on the same VLAN-unaware bridge.
+Keep hardware-classified frames, including the second LAN GMAC, on their
+normal path. Read the return port STP state under RCU in the packet
+path, where the RTNL lock is not held.
 
 --- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_nf_hook.c
 +++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_nf_hook.c
-@@ -5009,18 +5009,43 @@
+@@ -5009,18 +5009,48 @@
  	return NF_DROP;
  }
  
-+/*
-+ * Bridge postrouting has no state->in. The original ingress index is
-+ * retained when the bridge forwards a received frame between its ports.
-+ */
-+static bool hnat_bridge_transit(const struct sk_buff *skb,
-+				const struct nf_hook_state *state)
++static bool hnat_wifi_cpu_path(const struct sk_buff *skb,
++			       struct net_device *out)
 +{
-+	struct net_device *in, *br;
++	struct net_device *br, *port, *return_port = READ_ONCE(ppd_dev);
++	struct list_head *iter;
 +
-+	if (state->hook != NF_BR_POST_ROUTING || !skb->skb_iif ||
-+	    !netif_is_bridge_port(state->out))
++	/* The PPE returns CPU packets on a single port using its private
++	 * VLAN 1234. Received frames already have an ingress and must keep
++	 * their Linux forwarding decision.
++	 */
++	if (skb->skb_iif || !return_port || return_port == out || !IS_WHNAT(out))
 +		return false;
 +
-+	in = dev_get_by_index_rcu(state->net, skb->skb_iif);
-+	if (!in || !netif_is_bridge_port(in))
++	br = netdev_master_upper_dev_get_rcu(out);
++	if (!br || !netif_is_bridge_master(br) || br_vlan_enabled(br))
 +		return false;
 +
-+	br = netdev_master_upper_dev_get_rcu(state->out);
-+	return br && br == netdev_master_upper_dev_get_rcu(in);
++	/* Look up the return port among live bridge members under RCU. */
++	iter = &br->adj_list.lower;
++	while ((port = netdev_next_lower_dev_rcu(br, &iter))) {
++		if (port == return_port)
++			return br_port_get_stp_state(port) == BR_STATE_FORWARDING;
++	}
++	return false;
 +}
 +
  static unsigned int
@@ -52,14 +59,42 @@ deliver them to the selected port.
 -        }
 +
 +	if (!strncmp(state->out->name, "ra", 2) && !is_from_extge(skb) &&
-+	    !(FROM_GE_PPD(skb) || FROM_GE_LAN(skb) || FROM_GE_WAN(skb) ||
-+	      FROM_WED(skb) || FROM_EXT(skb) || FROM_GE_VIRTUAL(skb))) {
-+		if (hnat_bridge_transit(skb, state))
++	    !(is_magic_tag_valid(skb) &&
++	      (FROM_GE_PPD(skb) || FROM_GE_LAN_GRP(skb) || FROM_GE_WAN(skb) ||
++	       FROM_WED(skb) || FROM_EXT(skb) || FROM_GE_VIRTUAL(skb)))) {
++		if (!hnat_wifi_cpu_path(skb, state->out))
 +			return NF_ACCEPT;
-+
 +		if (!do_hnat_cpu_to_ge(skb))
 +			return NF_STOLEN;
 +	}
  
  	if (!is_magic_tag_valid(skb))
  		return NF_ACCEPT;
+--- a/net/bridge/br_stp.c
++++ b/net/bridge/br_stp.c
+@@ -72,15 +72,16 @@
+ 
+ u8 br_port_get_stp_state(const struct net_device *dev)
+ {
+-	struct net_bridge_port *p;
+-
+-	ASSERT_RTNL();
+-
+-	p = br_port_get_rtnl(dev);
+-	if (!p)
+-		return BR_STATE_DISABLED;
+-
+-	return p->state;
++	const struct net_bridge_port *p;
++	u8 state = BR_STATE_DISABLED;
++
++	rcu_read_lock();
++	p = br_port_get_check_rcu(dev);
++	if (p)
++		state = READ_ONCE(p->state);
++	rcu_read_unlock();
++
++	return state;
+ }
+ EXPORT_SYMBOL_GPL(br_port_get_stp_state);
+ 
