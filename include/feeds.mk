@@ -51,7 +51,7 @@ apk_target_feeds := y
 apk_arch_feeds := $(CONFIG_PER_FEED_REPO)
 apk_feed_names := $(FEEDS_AVAILABLE)
 apk_arch_repo := %U
-ifeq ($(BOARD)/$(SUBTARGET),mediatek/filogic_a73)
+ifneq ($(filter mediatek/filogic_a73 mediatek/filogic_hwifi_a73,$(BOARD)/$(SUBTARGET)),)
   a73_public_repos := $(foreach scheme,http https, \
 	$(scheme)://downloads.immortalwrt.org/releases/25.12-SNAPSHOT \
 	$(scheme)://mirrors.vsean.net/openwrt/releases/25.12-SNAPSHOT)

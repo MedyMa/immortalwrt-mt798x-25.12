@@ -14,7 +14,7 @@ define Package/mtk-npu-tunnel
   CATEGORY:=Network
   SUBMENU:=VPN
   TITLE:=MT7988 L2TP/IPsec policy controller
-  DEPENDS:=@TARGET_mediatek_filogic_a73 \
+  DEPENDS:=@(TARGET_mediatek_filogic_a73||TARGET_mediatek_filogic_hwifi_a73) \
 	firewall4 +ip-full +uci +ubus +coreutils-timeout +mtk-tops-accounting +jq \
 	+strongswan-default +strongswan-mod-kdf +strongswan-swanctl \
 	+xl2tpd +ppp-mod-pppol2tp +kmod-nft-xfrm \
