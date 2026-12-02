@@ -46,9 +46,10 @@ define Trusted-Firmware-A/Init
 endef
 
 TARGET_DEP = TARGET_$(BUILD_TARGET)$(if $(BUILD_SUBTARGET),_$(BUILD_SUBTARGET))
-# Bootloader metadata is scanned before a target is selected.
-TARGET_DEPS = $(TARGET_DEP) $(if $(filter mediatek/filogic,$(BUILD_TARGET)/$(BUILD_SUBTARGET)),TARGET_mediatek_filogic_a73 TARGET_mediatek_filogic_hwifi_a73)
-TARGET_DEP_EXPR = $(if $(word 2,$(TARGET_DEPS)),($(subst $(space),||,$(strip $(TARGET_DEPS)))),$(TARGET_DEP))
+# Package metadata is scanned with DUMP=1 before a subtarget is selected.
+# Only the derived MediaTek A73 subtarget shares the Filogic bootloaders.
+TARGET_DEP_COMPAT = $(if $(filter mediatek/filogic,$(BUILD_TARGET)/$(BUILD_SUBTARGET)),TARGET_mediatek_filogic_a73)
+TARGET_DEP_EXPR = $(if $(TARGET_DEP_COMPAT),($(TARGET_DEP)||$(TARGET_DEP_COMPAT)),$(TARGET_DEP))
 
 define Build/Trusted-Firmware-A/Target
   $(eval $(call Trusted-Firmware-A/Init,$(1)))
@@ -65,8 +66,9 @@ define Build/Trusted-Firmware-A/Target
     ifneq ($(BUILD_TARGET),)
       DEPENDS += @$(TARGET_DEP_EXPR)
       ifneq ($(BUILD_DEVICES),)
-        DEFAULT := y if ($(subst $(space), || ,$(patsubst %,%_Default,$(strip $(TARGET_DEPS)))) \
-		$(foreach dep,$(TARGET_DEPS), \
+        DEFAULT := y if ($(TARGET_DEP)_Default \
+		$(if $(TARGET_DEP_COMPAT),|| $(TARGET_DEP_COMPAT)_Default) \
+		$(foreach dep,$(TARGET_DEP) $(TARGET_DEP_COMPAT), \
 			$(patsubst %,|| $(dep)_DEVICE_%,$(BUILD_DEVICES)) \
 			$(patsubst %,|| $(patsubst TARGET_%,TARGET_DEVICE_%,$(dep))_DEVICE_%,$(BUILD_DEVICES))))
       endif

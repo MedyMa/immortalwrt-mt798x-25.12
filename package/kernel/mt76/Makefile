@@ -342,7 +342,7 @@ endef
 define KernelPackage/mt7996e
   $(KernelPackage/mt76-default)
   TITLE:=MediaTek MT7996/MT7992/MT7990 wireless driver
-  DEPENDS+=@PCI_SUPPORT @!TARGET_mediatek_filogic_hwifi_a73 +kmod-mt76-connac +kmod-hwmon-core +@DRIVER_11AX_SUPPORT \
+  DEPENDS+=@PCI_SUPPORT +kmod-mt76-connac +kmod-hwmon-core +@DRIVER_11AX_SUPPORT \
   	   +@KERNEL_RELAY +@DRIVER_11BE_SUPPORT
   FILES:= $(PKG_BUILD_DIR)/mt7996/mt7996e.ko
   AUTOLOAD:=$(call AutoProbe,mt7996e)
