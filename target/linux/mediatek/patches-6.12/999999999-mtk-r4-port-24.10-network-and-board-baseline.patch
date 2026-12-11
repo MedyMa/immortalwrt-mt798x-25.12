@@ -220,16 +220,10 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	/* SFP2 cage (LAN) */
  	sfp2: sfp2 {
-@@ -32,13 +21,23 @@
- 		tx-fault-gpios = <&pio 1 GPIO_ACTIVE_HIGH>;
+@@ -33,12 +22,17 @@
  		rate-select0-gpios = <&pio 3 GPIO_ACTIVE_LOW>;
  		maximum-power-milliwatt = <3000>;
-+		warm-boot-recovery;
  	};
-+};
-+
-+&sfp1 {
-+	warm-boot-recovery;
 +};
 +
 +&mtk_npu {
@@ -244,7 +238,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  };
  
  &pca9545 {
-@@ -48,29 +47,3 @@
+@@ -48,29 +42,3 @@
  		reg = <2>;
  	};
  };
