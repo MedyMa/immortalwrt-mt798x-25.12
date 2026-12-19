@@ -151,27 +151,46 @@ local function commit_profiles(changes)
 end
 
 local function whnat_stage(changes, group, value, current_path, current_dats)
+    local changed = false
     local function stage(path)
         if path == current_path then
+            if tostring(current_dats.WHNAT) ~= value then
+                changed = true
+            end
             current_dats.WHNAT = value
             return true
         end
         local dats = load_profile(path)
-        return dats and (tostring(dats.WHNAT) == value or
-            stage_profile(changes, path, { WHNAT = value }))
+        if not dats then return false end
+        if tostring(dats.WHNAT) == value then return true end
+        changed = true
+        return stage_profile(changes, path, { WHNAT = value })
     end
     for path in pairs(group.profiles) do
         if not stage(path) then return false end
     end
-    return stage(group.path)
+    if not stage(group.path) then return false end
+    return true, changed
 end
 
-local function whnat_apply(group, value)
+local function whnat_apply(group, value, target_profile)
     local applied, ok = {}, true
+    local vifs = {}
     for vif in utils.read_pipe("ls /sys/class/net"):gmatch("[^\n]+") do
+        vifs[#vifs + 1] = vif
+    end
+    table.sort(vifs, function(a, b)
+        local da, db = l1dat.ifname_ridx[a], l1dat.ifname_ridx[b]
+        local ma = da and a == da.main_ifname or false
+        local mb = db and b == db.main_ifname or false
+        if ma ~= mb then return ma end
+        return a < b
+    end)
+    for _, vif in ipairs(vifs) do
         local dev = l1dat.ifname_ridx[vif]
-        if dev and group.profiles[dev.profile_path] and not applied[dev.profile_path] and
-            vif_status(vif) == "up" then
+        if dev and group.profiles[dev.profile_path] and
+            (not target_profile or dev.profile_path == target_profile) and
+            not applied[dev.profile_path] and vif_status(vif) == "up" then
             local quoted = "'" .. vif:gsub("'", "'\\''") .. "'"
             local result = os.execute("iwpriv " .. quoted .. " set whnat_en=" .. value)
             if result == true or result == 0 then
@@ -190,16 +209,21 @@ function mtwifi_cfg_whnat()
     for _, group in ipairs(groups) do
         group.value = whnat_value(group)
         local before = load_profile(group.path)
-        if not before or not group.value or not whnat_stage(changes, group, group.value) then return false end
+        if not before or not group.value then return false end
+        local staged, changed = whnat_stage(changes, group, group.value)
+        if not staged then return false end
         group.previous = before.WHNAT
+        group.changed = changed
     end
     if not commit_profiles(changes) then return false end
     for i, group in ipairs(groups) do
-        if not whnat_apply(group, group.value) then
+        if group.changed and not whnat_apply(group, group.value) then
             restore_profiles(changes)
             for j = 1, i do
-                local previous = groups[j].previous
-                if previous == "0" or previous == "1" then whnat_apply(groups[j], previous) end
+                if groups[j].changed then
+                    local previous = groups[j].previous
+                    if previous == "0" or previous == "1" then whnat_apply(groups[j], previous) end
+                end
             end
             return false
         end
@@ -457,6 +481,68 @@ local function stop_dot1x(dev)
     return true
 end
 
+local function ordered_radios(reverse)
+    local radios = {}
+    for name, radio in pairs(l1dat.devname_ridx) do
+        radios[#radios + 1] = {
+            name = name,
+            index = tostring(radio.INDEX or ""),
+            mainidx = tonumber(radio.mainidx) or 0,
+            subidx = tonumber(radio.subidx) or 1,
+        }
+    end
+    table.sort(radios, function(a, b)
+        if reverse then a, b = b, a end
+        if a.index ~= b.index then return a.index < b.index end
+        if a.mainidx ~= b.mainidx then return a.mainidx < b.mainidx end
+        if a.subidx ~= b.subidx then return a.subidx < b.subidx end
+        return a.name < b.name
+    end)
+    local names = {}
+    for i, item in ipairs(radios) do
+        names[i] = item.name
+    end
+    return names
+end
+
+local NETDEV_WAIT_STEPS = 150
+local NETDEV_WAIT_NS = 100000000
+
+local function present_main_ifnames(primary_ifname)
+    local seen, list = {}, {}
+    local function add(ifname)
+        if ifname and ifname ~= "" and not seen[ifname] then
+            seen[ifname] = true
+            list[#list + 1] = ifname
+        end
+    end
+    add(primary_ifname)
+    for _, name in ipairs(ordered_radios(false)) do
+        local radio = l1dat.devname_ridx[name]
+        if radio and radio.main_ifname and utils.exists("/sys/class/net/" .. radio.main_ifname) then
+            add(radio.main_ifname)
+        end
+    end
+    return list
+end
+
+local function wait_for_netdevs(ifnames)
+    for step = 0, NETDEV_WAIT_STEPS do
+        local ready = true
+        for _, ifname in ipairs(ifnames) do
+            if not utils.exists("/sys/class/net/" .. ifname) then
+                ready = false
+                break
+            end
+        end
+        if ready then return true end
+        if step < NETDEV_WAIT_STEPS then
+            nixio.nanosleep(0, NETDEV_WAIT_NS)
+        end
+    end
+    return false
+end
+
 function mtwifi_down(devname, cfg)
     nixio.syslog("info", "mtwifi-cfg: stop "..devname)
     local dev = l1dat.devname_ridx[devname]
@@ -553,7 +639,7 @@ local function restart_other_radios(current)
             local request = cjson.encode({ device = name })
             local quoted = "'" .. request:gsub("'", "'\\''") .. "'"
             local command = "(ubus call network.wireless down " .. quoted ..
-                "; ubus call network.wireless up " .. quoted .. ") </dev/null >/dev/null 2>&1 &"
+                "; ubus call network.wireless up " .. quoted .. ") </dev/null >/dev/null 2>&1 9>&- &"
             if not command_ok(command) then
                 nixio.syslog("err", "mtwifi-cfg: could not restart sibling radio")
             end
@@ -1291,12 +1377,13 @@ function mtwifi_cfg_setup(argv)
         dats.PreAuthifname = dats.EAPifname
     end
     local reinstall_wifidrv = false
-    local whnat_enabled
+    local whnat_enabled, whnat_changed
     if whnat then
         whnat_enabled = whnat_value(whnat)
-        if not whnat_enabled or not whnat_stage(changes, whnat, whnat_enabled, profile, dats) then
-            return false
-        end
+        if not whnat_enabled then return false end
+        local staged
+        staged, whnat_changed = whnat_stage(changes, whnat, whnat_enabled, profile, dats)
+        if not staged then return false end
     end
     local cfg_diff = diff_cfg(dats_orig, dats)
 
@@ -1340,7 +1427,8 @@ function mtwifi_cfg_setup(argv)
     end
 
     if reinstall_wifidrv then
-        for name in pairs(l1dat.devname_ridx) do
+        local expected_ifnames = present_main_ifnames(dev.main_ifname)
+        for _, name in ipairs(ordered_radios(true)) do
             local _, stopped = mtwifi_down(name)
             if not stopped then
                 recover()
@@ -1352,7 +1440,11 @@ function mtwifi_cfg_setup(argv)
             restart_other_radios(devname)
             return false
         end
-        local started = mtwifi_up(devname, cfg, nil, is_dbdc)
+        local ready = wait_for_netdevs(expected_ifnames)
+        if not ready then
+            nixio.syslog("err", "mtwifi-cfg: timed out waiting for wireless netdevices after driver reload")
+        end
+        local started = ready and mtwifi_up(devname, cfg, nil, is_dbdc)
         if not started then recover() end
         restart_other_radios(devname)
         if not started then return false end
@@ -1389,16 +1481,18 @@ function mtwifi_cfg_setup(argv)
 
     if ownip then
         if not dev.main_ifname:match("^[%w_]+$") or not dev.ext_ifname:match("^[%w_]+$") or
-            not command_ok("/usr/bin/8021xd -i " .. dev.main_ifname .. " -p " .. dev.ext_ifname) then
+            not command_ok("/usr/bin/8021xd -i " .. dev.main_ifname .. " -p " .. dev.ext_ifname .. " 9>&-") then
             nixio.syslog("err", "mtwifi-cfg: RADIUS authenticator failed to start")
             return recover()
         end
     end
     mtwifi_cfg_iwpriv_hook(cfg)
-    if whnat and not whnat_apply(whnat, whnat_enabled) then
+    if whnat and not whnat_apply(whnat, whnat_enabled, not whnat_changed and profile or nil) then
         recover()
-        local before = load_profile(whnat.path)
-        if before and (before.WHNAT == "0" or before.WHNAT == "1") then whnat_apply(whnat, before.WHNAT) end
+        if whnat_changed then
+            local before = load_profile(whnat.path)
+            if before and (before.WHNAT == "0" or before.WHNAT == "1") then whnat_apply(whnat, before.WHNAT) end
+        end
         return false
     end
     return true
@@ -1411,7 +1505,7 @@ function mtwifi_cfg_down(devname)
         return stopped
     end
     local ok = true
-    for name in pairs(l1dat.devname_ridx) do
+    for _, name in ipairs(ordered_radios(true)) do
         local _, stopped = mtwifi_down(name)
         if not stopped then ok = false end
     end

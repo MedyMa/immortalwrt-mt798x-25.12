@@ -94,7 +94,7 @@ drv_mtwifi_setup() {
 		wireless_setup_failed "MTWIFI_LOCK_FAILED"
 		return 1
 	fi
-	mtwifi_setup_locked "$@" 9>&-
+	mtwifi_setup_locked "$@"
 } 9>>"$LOCK_FILE"
 
 mtwifi_setup_locked() {
@@ -150,7 +150,7 @@ mtwifi_setup_locked() {
 
 drv_mtwifi_teardown() {
 	flock -x 9 || return 1
-	mtwifi_teardown_locked "$@" 9>&-
+	mtwifi_teardown_locked "$@"
 } 9>>"$LOCK_FILE"
 
 mtwifi_teardown_locked() {
