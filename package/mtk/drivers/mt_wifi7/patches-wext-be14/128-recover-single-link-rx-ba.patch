@@ -1,0 +1,146 @@
+Subject: [PATCH] mt_wifi7: extend MT7990 RX BA retry and BAR guards to single-link AP peers
+
+111-recover-mlo-rx-ba.patch restricted its WaitWM retry check,
+RRO_STATUS_SUCCESS RetryCnt reset, and strict BAR frame validation to
+MLO peers with link_num > 1. Single-link Wi-Fi 6 AP clients on MT7990
+(such as a PlayStation 5 on 5 GHz) share the same RRO recipient BA
+state machine and BAR path, so they remain exposed to stuck
+Recipient_Initialization slots, exhausted RetryCnt budgets, and spurious
+RX BA teardowns on malformed or non-basic BAR variants.
+
+Generalize all three guards to valid MT7990 AP client entries while
+keeping WDEV_TYPE_STA/non-AP behavior and existing MLO log prefixes
+unchanged. Also break safely if an MLO peer's mld_entry is already NULL
+on BAR arrival instead of falling through to the unguarded teardown.
+
+--- a/mt_wifi/common/ba_action.c
++++ b/mt_wifi/common/ba_action.c
+@@ -2354,6 +2354,7 @@
+ 	USHORT Idx;
+ 	BOOLEAN Status = TRUE;
+ 	bool retry_mlo = false;
++	bool retry_rx_ba = false;
+ #ifdef DOT11_EHT_BE
+ 	struct mld_entry_t *mld_entry = NULL;
+ 	uint16_t mld_sta_idx = 0;
+@@ -2383,8 +2384,9 @@
+ #endif /* DOT11_EHT_BE */
+ 
+ #if defined(MT7990) && defined(DOT11_EHT_BE) && defined(CONFIG_AP_SUPPORT)
+-	retry_mlo = mld_entry && mld_entry->link_num > 1 && IS_MT7990(pAd) &&
+-		IS_ENTRY_CLIENT(pEntry) && pEntry->wdev && pEntry->wdev->wdev_type == WDEV_TYPE_AP;
++	retry_rx_ba = IS_MT7990(pAd) && IS_ENTRY_CLIENT(pEntry) &&
++		pEntry->wdev && pEntry->wdev->wdev_type == WDEV_TYPE_AP;
++	retry_mlo = retry_rx_ba && mld_entry && mld_entry->link_num > 1;
+ 	if (retry_mlo && !tid)
+ 		pr_info_ratelimited("mt_wifi: MLO RX BA add wcid=%u tid=0 ssn=%u win=%u\n",
+ 				    wcid, ba_start_seq, ba_buffer_size);
+@@ -2399,15 +2401,15 @@
+ 		    pBAEntry->REC_BA_Status == Recipient_Initialization) {
+ 			/* WM may have completed an unsuccessful add without
+ 			 * changing the SSN. Only coalesce an outstanding add. */
+-			if (!retry_mlo || IS_BA_WAITING(pBAEntry)) {
++			if (!retry_rx_ba || IS_BA_WAITING(pBAEntry)) {
+ 				MTWF_DBG(pAd, DBG_CAT_PROTO, CATPROTO_BA, DBG_LVL_ERROR,
+ 					"Previous BA is not finished yet, (Wcid/TID/LastIndSeq/SSN = %d/%d/%d/%d)\n",
+ 					wcid, tid, pBAEntry->LastIndSeq, ba_start_seq);
+ 				NdisReleaseSpinLock(&pBAEntry->RxReRingLock);
+ 				goto end;
+ 			}
+-			pr_info_ratelimited("mt_wifi: MLO RX BA retry wcid=%u tid=%u ssn=%u\n",
+-					    wcid, tid, ba_start_seq);
++			pr_info_ratelimited("mt_wifi: %sRX BA retry wcid=%u tid=%u ssn=%u\n",
++					    retry_mlo ? "MLO " : "", wcid, tid, ba_start_seq);
+ 		}
+ 		if (IS_BA_WAITING(pBAEntry)) {
+ 			MTWF_DBG(pAd, DBG_CAT_PROTO, CATPROTO_BA, DBG_LVL_INFO,
+--- a/mt_wifi/chip/mcu/cmm_fw_uni_event.c
++++ b/mt_wifi/chip/mcu/cmm_fw_uni_event.c
+@@ -2566,7 +2566,7 @@
+ 	UINT32 status = prUniEventRROStatus->u4Status;
+ 	UINT16 idx = 0;
+ #if defined(MT7990) && defined(DOT11_EHT_BE) && defined(CONFIG_AP_SUPPORT)
+-	bool multi_link = false;
++	bool ap_client = false;
+ #endif
+ 
+ 	if (status != RRO_STATUS_SUCCESS)
+@@ -2582,6 +2582,11 @@
+ 	}
+ 
+ 	pEntry = entry_get(ad, wcid);
++#if defined(MT7990) && defined(DOT11_EHT_BE) && defined(CONFIG_AP_SUPPORT)
++	ap_client = IS_MT7990(ad) && IS_VALID_ENTRY(pEntry) &&
++		IS_ENTRY_CLIENT(pEntry) && pEntry->wdev &&
++		pEntry->wdev->wdev_type == WDEV_TYPE_AP;
++#endif
+ 	idx = pEntry->ba_info.RecWcidArray[tid];
+ 
+ #ifdef DOT11_EHT_BE
+@@ -2595,9 +2600,6 @@
+ 			return;
+ 		}
+ 		idx = mld_entry->ba_info.RecWcidArray[tid];
+-#if defined(MT7990) && defined(CONFIG_AP_SUPPORT)
+-		multi_link = mld_entry->link_num > 1 && IS_MT7990(ad) && IS_ENTRY_CLIENT(pEntry);
+-#endif
+ 		mt_rcu_read_unlock();
+ 	}
+ #endif /* DOT11_EHT_BE */
+@@ -2620,9 +2622,8 @@
+ 		status);
+ 
+ #if defined(MT7990) && defined(DOT11_EHT_BE) && defined(CONFIG_AP_SUPPORT)
+-	/* A multi-link peer shares the retry budget across its links.
+-	 * A successful installation starts a fresh budget for the next add. */
+-	if (multi_link && status == RRO_STATUS_SUCCESS && ba_entry->TID == tid &&
++	/* Start a fresh retry budget after each successful RRO installation. */
++	if (ap_client && status == RRO_STATUS_SUCCESS && ba_entry->TID == tid &&
+ 	    (ba_entry->REC_BA_Status == Recipient_Initialization ||
+ 	     ba_entry->REC_BA_Status == Recipient_Established))
+ 		ba_entry->RetryCnt = 0;
+--- a/mt_wifi/common/cmm_data.c
++++ b/mt_wifi/common/cmm_data.c
+@@ -4350,30 +4350,35 @@
+ #if defined(MT7990) && defined(DOT11_EHT_BE) && defined(CONFIG_AP_SUPPORT)
+ 		if (IS_MT7990(pAd) && VALID_UCAST_ENTRY_WCID(pAd, pRxBlk->wcid)) {
+ 			MAC_TABLE_ENTRY *peer = entry_get(pAd, pRxBlk->wcid);
+-
++			bool ap_client = IS_VALID_ENTRY(peer) && IS_ENTRY_CLIENT(peer) &&
++				peer->wdev && peer->wdev->wdev_type == WDEV_TYPE_AP;
+ 			bool multi_link = false;
+ 
+-			if (IS_ENTRY_MLO(peer) && IS_ENTRY_CLIENT(peer)) {
++			if (ap_client && IS_ENTRY_MLO(peer)) {
+ 				struct mld_entry_t *mld;
+ 
+ 				mt_rcu_read_lock();
+ 				mld = rcu_dereference(peer->mld_entry);
+-				multi_link = mld && mld->link_num > 1;
++				if (!mld) {
++					mt_rcu_read_unlock();
++					break;
++				}
++				multi_link = mld->link_num > 1;
+ 				mt_rcu_read_unlock();
+ 			}
+-			if (multi_link) {
++			if (ap_client) {
+ 				u8 type;
+ 
+ 				/* BAR type is bits 1..4, not just bit 2. A rejected
+-				 * or non-basic BAR must not tear down the shared BA. */
++				 * or non-basic BAR must not tear down the active BA. */
+ 				if (pRxBlk->MPDUtotalByteCnt != sizeof(*bar))
+ 					break;
+ 				type = ((const u8 *)&bar->BARControl)[0] & 0x1e;
+ 				if (type != 0 && type != 4)
+ 					break;
+ 				if (bar_process(pAd, pRxBlk->wcid, sizeof(*bar), bar) && !type) {
+-					pr_info_ratelimited("mt_wifi: MLO RX BA basic BAR wcid=%u tid=%u\n",
+-							    pRxBlk->wcid, bar->BARControl.TID);
++					pr_info_ratelimited("mt_wifi: %sRX BA basic BAR wcid=%u tid=%u\n",
++							    multi_link ? "MLO " : "", pRxBlk->wcid, bar->BARControl.TID);
+ 					ba_rec_session_tear_down(pAd, pRxBlk->wcid, bar->BARControl.TID, FALSE);
+ 				}
+ 				break;
