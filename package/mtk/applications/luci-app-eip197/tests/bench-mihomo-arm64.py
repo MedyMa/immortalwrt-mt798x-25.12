@@ -103,10 +103,10 @@ def configure_xray(tmp, args, target, handshake):
             stream.update(grpcSettings=dict(serviceName='test'))
         endpoint = dict(address=HOST, port=p['port'])
         if p['type'] == 'trojan':
-            settings = dict(servers=[dict(endpoint, password=p['password'])])
+            settings = dict(endpoint, password=p['password'])
         else:
             user = dict(id=p['uuid'], flow=p['flow'], encryption='none')
-            settings = dict(vnext=[dict(endpoint, users=[user])])
+            settings = dict(endpoint, **user)
         outs.append(dict(tag=kind, protocol=p['type'], settings=settings, streamSettings=stream))
     config = dict(inbounds=ins, outbounds=outs, routing=dict(rules=rules), log=dict(loglevel='warning'))
     (tmp/'config.json').write_text(json.dumps(config))

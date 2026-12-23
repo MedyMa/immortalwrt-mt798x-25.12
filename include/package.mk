@@ -14,7 +14,7 @@ ifeq ($(PKG_NAME):$(firstword $(filter y,$(CONFIG_TARGET_mediatek_filogic) $(CON
   endif
 endif
 
-ifeq ($(PKG_NAME),xray-core)
+ifneq ($(filter xray-core Xray-core,$(PKG_NAME)),)
   include $(TOPDIR)/scripts/mtk-xray/xray.mk
 endif
 

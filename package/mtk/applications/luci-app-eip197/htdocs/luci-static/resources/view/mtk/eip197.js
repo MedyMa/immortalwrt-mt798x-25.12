@@ -22,9 +22,9 @@ const visionLabels = {off:'关闭外层加速',rx:'仅接收',both:'接收和发
 const visionRows = {go:'Go 外层',kernel:'kTLS 外层',direct:'Vision 直通',fail:'接管失败次数'};
 const txLabels = {native:'Go 原生',batch:'Go 批量发送',ktls:'kTLS TX',eip:'EIP-197 优先'};
 const messages = {
-	mihomo_core:'未确认配套的 Mihomo 核心。请检查运行版本和 OpenClash 核心文件。',
-	xray_core:'未确认配套的 Xray 核心。请检查运行版本和 PassWall 核心文件。',
-	core:'无法确认 sing-box 支持 MTK 加速策略。请检查运行中的核心，或选择 Go 原生。',
+	mihomo_core:'请检查 Mihomo 加速支持。',
+	xray_core:'请检查 Xray 加速支持。',
+	core:'请检查 sing-box 加速支持，或选 Go 原生。',
 	tls:'系统未提供 kTLS TX，请检查 kmod-tls。',
 	board:'仅支持 MT7988A', device:'未找到 EIP-197 设备节点', occupied:'硬件已被其他驱动占用',
 	network:'HNAT 尚未加载', module:'未安装匹配当前内核的 EIP 模块',
@@ -149,7 +149,7 @@ return view.extend({
 	handleSave:null, handleSaveApply:null, handleReset:null,
 	render() {
 		const writable = L.hasViewPermission();
-		let current, busy=false, reading=false, selected=false, generation=0;
+		let current, retrying=false, busy=false, reading=false, selected=false, generation=0;
 		const cells = {}, labels = {}, measure = throughput();
 		const snapshot = E('details',{'class':'ei-snapshot',hidden:''});
 		const remember = E('summary'), previous = E('div');
@@ -306,7 +306,8 @@ return view.extend({
 		};
 		const inspect = E('button',{type:'button','class':'ei-inspect'},'检查核心');
 		const inspected = E('p',{role:'status'});
-		const features = {tcp:'TCP 收发',ws:'WebSocket 接收',grpc:'gRPC Lite 接收'};
+		const support=(n,total)=>n===total?'支持':n===0?'未检出':('部分支持 '+n+'/'+total);
+		const features = {tcp:'TCP 双向',ws:'WS 接收',grpc:'gRPC Lite 接收'};
 		const marks = {};
 		const results = div('ei-core-results',Object.entries(features).map(([key,title])=>
 			div('ei-core-line',[E('span',{},title),marks[key]=E('b',{},'—')])));
@@ -328,10 +329,10 @@ return view.extend({
 			inspect.disabled=true;
 			inspect.textContent='检查中…';
 			for (const mark of Object.values(marks)) mark.className='';
-			inspected.textContent='正在读取核心标记…'+(lastCheck?' 上次快照 · '+lastCheck:'');
+			inspected.textContent='检查中…'+(lastCheck?' 上次快照 · '+lastCheck:'');
 			ui.showModal('PassWall · sing-box 核心',[
 				inspected, results,
-				E('p',{},'普通 TCP 收发要求同一核心具备发送和接收标记。实际硬件完成量见诊断详情。'),
+				E('p',{},'实际加速量见「诊断详情」。'),
 				div('right',[E('button',{'class':'btn',type:'button',click:()=>{
 					cancelCheck();
 					ui.hideModal();
@@ -341,7 +342,7 @@ return view.extend({
 			const errors={absent:'未找到 sing-box',busy:'检查正在进行，请稍后重试',
 				limit:'检查超出资源限制',changed:'核心已变化，请重新检查',
 				timeout:'检查超时，请重试',unavailable:'无法读取核心文件'};
-			let error='检查失败，请核对后端版本或重试';
+			let error='检查失败，请重试';
 			try {
 				const r=await bounded(inspectCore(),4000);
 				if (id!==coreRequest || document.hidden || !root.isConnected) return;
@@ -361,11 +362,11 @@ return view.extend({
 						mark.className='ei-missing';
 						continue;
 					}
-					mark.textContent=n===r.total?'已检出':n===0?'未检出':('部分 '+n+'/'+r.total);
+					mark.textContent=support(n,r.total);
 					mark.className=n===r.total?'ei-found':'ei-missing';
 				}
-				const source=r.source==='running'?'运行中核心':'已安装文件 · 未运行';
-				const vision=Number.isInteger(r.vision) && r.vision>=0 && r.vision<=r.total?' · Vision '+r.vision+'/'+r.total:'';
+				const source=r.source==='running'?'运行中':'已安装';
+				const vision=Number.isInteger(r.vision) && r.vision>=0 && r.vision<=r.total?' · Vision '+support(r.vision,r.total):'';
 				lastCheck=source+vision+' · '+stamp();
 				inspected.textContent=lastCheck;
 				error='';
@@ -398,14 +399,15 @@ return view.extend({
 				if (miCheck.disabled || document.hidden || !root.isConnected) return;
 				const id=++miRequest;
 				miCheck.disabled=true;
-				local.miCheck.textContent='正在核对核心文件…';
+				local.miCheck.textContent='检查中…';
 				try {
 					const r=await bounded(check(),4000);
 					if (id!==miRequest || document.hidden || !root.isConnected) return;
-					local.miCheck.textContent=r?.ok && Number.isInteger(r.total) && r.total>0 && r.total<=4 &&
+					local.miCheck.textContent=r?.ok===true && ['running','installed'].includes(r.source) && Number.isInteger(r.total) && r.total>0 && r.total<=4 &&
 						Number.isInteger(r.matched) && r.matched>=0 && r.matched<=r.total?
-						stamp()+' · 已检出加速标记 '+r.matched+'/'+r.total+(r.source==='running'?'（含运行中核心）':'（已安装文件）'):
-						r?.error==='absent'?'未找到 '+name+' 核心':'核心检查未完成，请重试';
+						(r.source==='running'?'含运行中核心':'已安装')+' · '+(r.matched===r.total?
+						'TCP / Vision 双向，WS / gRPC 接收':support(r.matched,r.total))+' · '+stamp():
+						r?.error==='absent'?'未找到 '+name+' 核心':'检查未完成，请重试';
 				} catch (_) { if (id===miRequest) local.miCheck.textContent='核心检查失败'; }
 				finally { if (id===miRequest) miCheck.disabled=false; }
 			};
@@ -418,7 +420,7 @@ return view.extend({
 					if (!result.ok) throw new Error(messages[result.error]||app+' 策略切换失败');
 					miSelected=false;
 				} catch(e) { ui.addNotification(null,E('p',{},e.message),'error'); }
-				finally { busy=false; reading=false; await refresh(); controls(); }
+				finally { busy=false; reading=false; await refresh(true); controls(); }
 			};
 			function update(s) {
 				if (!miSelected) [miTrojan.value,miVision.value]=miValid(s[key+'_mode'])?s[key+'_mode'].split(' '):['',''];
@@ -430,10 +432,10 @@ return view.extend({
 			}
 			function enable(vrx,hw) {
 				const miReady=miValue()==='off off' || (vrx && (!miValue().includes('both') || hw));
-				miTrojan.disabled=miVision.disabled=busy || !writable || !miValid(current?.[key+'_mode']);
+				miTrojan.disabled=miVision.disabled=busy || retrying || !writable || !miValid(current?.[key+'_mode']);
 				miApply.disabled=miTrojan.disabled || !miValid(miValue()) || !miReady ||
 					(!miSelected && miValue()===current?.[key+'_mode'] && miValue()===current?.[key+'_saved']);
-				local.miHint.textContent=miValid(current?.[key+'_mode']) && !miReady?'请先启用硬件优先并检查 kTLS 接口。':'';
+				local.miHint.textContent=miValid(current?.[key+'_mode']) && !miReady?'请检查硬件模式和 kTLS。':'';
 			}
 			function cancel() {
 				miRequest++;
@@ -442,7 +444,7 @@ return view.extend({
 			}
 			const card=div('ei-app-panel',[
 				div('ei-row ei-core-head',[
-					div('ei-title',[E('small',{},name+' 核心'),info('ei-'+key,'关于 '+name+' 加速','仅适用配套核心。Trojan TCP 与 Vision 外层支持收发，WS 和 gRPC 仅接收。发送等接收接管后启用。直通保留内层加密。策略只影响新建外层连接，gRPC 可能复用旧连接。更新核心后请重新检查。',[field('miState','small')])]),miCheck
+					div('ei-title',[E('small',{},name+' 核心'),info('ei-'+key,'关于 '+name+' 加速','TCP / Vision 双向，WS / gRPC 仅接收。仅新连接生效。',[field('miState','small')])]),miCheck
 				]),
 				E('p',{role:'status'},field('miCheck','small')),
 				div('ei-protocol ei-pair',[E('span',{},'Trojan'),miTrojan]),
@@ -471,12 +473,12 @@ return view.extend({
 		const passwall=div('ei-app-panel',[
 			div('ei-row ei-core-head',[E('small',{},'sing-box 核心'),inspect]),
 			div('ei-protocol',[
-				div('ei-title',[E('span',{},'Trojan'),info('ei-trojan','关于 Trojan 加速','已保存的策略与当前策略文件可能不同。检测到进程也不能确认策略生效。PassWall 请选择配套的 sing-box，使用 TLS 1.3 和 AES-GCM。EIP-197 优先可尝试接管 Trojan TCP 收发。BPI-R4 配套核心还支持 WebSocket 和 gRPC Lite 的 TCP 下载解密，上传由 Go 处理。后两种传输需标准 TLS、有效证书和 SNI，关闭 uTLS、分片、早期数据和多路复用。条件不符时使用软件。切换只影响新连接，不重启 PassWall。统计为全机累计值，请核对硬件完成增量。',[field('policy','small'),field('savedPolicy','small')])]),
+				div('ei-title',[E('span',{},'Trojan'),info('ei-trojan','关于 Trojan 加速','TLS 1.3 · AES-GCM。TCP 双向，WS / gRPC Lite 仅接收。仅新连接生效。',[field('policy','small'),field('savedPolicy','small')])]),
 				txMode,txApply
 			]),
 			E('p',{role:'status'},field('hint','small')),
 			div('ei-protocol',[
-				div('ei-title',[E('span',{},'Vision'),info('ei-vision','关于 Vision 统计','配套 sing-box 的 VLESS Vision TCP 连接在填充结束后尝试接管 TLS 1.3 AES-GCM。接收成功后才尝试发送。直通保留内层加密，不经过外层 kTLS。计数从填充结束后开始，按本次启动累计。内核可能由软件处理，请另查硬件完成增量。切换仅影响新连接。',[field('visionState','small')])]),
+				div('ei-title',[E('span',{},'Vision'),info('ei-vision','关于 Vision 统计','仅加速外层 TLS。直通流量保留内层加密。',[field('visionState','small')])]),
 				visionMode,visionApply
 			]),
 			E('p',{role:'status'},field('visionHint','small')),
@@ -507,7 +509,7 @@ return view.extend({
 			E('link',{rel:'stylesheet',href:L.resource('view/mtk/eip197.css')+'?v=1.0-r31'}),
 			div('ei-overview',[
 				div('ei-id',[E('span',{'class':'ei-chip','aria-hidden':'true'}),div('',[E('h2',{},'EIP-197'),E('small',{},'MT7988 · AES-GCM')])]),
-				div('ei-head-state',[field('actual','span'),info('ei-about','关于 EIP-197','“已保存”来自配置文件，“当前”来自驱动回读。先选择模式，再点应用。硬件就绪只表示通过自检，有吞吐需要同一代次的两个有效样本。软件模式下仍可能有其他硬件请求。速率不含 IPsec。')])
+				div('ei-head-state',[field('actual','span'),info('ei-about','关于 EIP-197','就绪表示自检通过。速率需两次采样，不含 IPsec。')])
 			]),
 			div('ei-card ei-speed',[
 				div('ei-row ei-card-head',[div('ei-title',[E('h3',{},'硬件吞吐 · 全机'),
@@ -579,28 +581,28 @@ return view.extend({
 			const hw=current?.tls_registered==='1' && current.mode==='auto' && current.state==='ready';
 			const why=!current?'':kernel && !isCounter(current.tx_sw)?'未检测到 kTLS，请检查 kmod-tls。':
 				!txSelected && hw && current.saved?.tx_mode==='eip' && current.tx_mode!=='eip'?
-				'已保存 EIP-197 优先，当前未启用。请选择该策略并重新应用。':
+				'EIP-197 优先未生效，请重新应用。':
 				txMode.value==='eip' && !hw?
-				'先启用硬件优先并通过自检。':
+				'请先启用硬件优先。':
 				txMode.value==='eip' && current.tls_rx_registered!=='1'?
-				'未确认 RX 接口注册，下载可能仍由软件解密。':
-				txMode.value==='eip'?'仅影响新连接，请核对收发硬件完成增量。':
-				['batch','ktls'].includes(txMode.value)?'PassWall 使用 direct 转接时，此策略沿用 Go。如需尝试硬件加速，请选 EIP-197 优先。':
+				'接收加速未就绪。':
+				txMode.value==='eip'?'仅对新连接生效。':
+				['batch','ktls'].includes(txMode.value)?'direct 转接使用 Go。硬件加速请选择 EIP-197 优先。':
 				'';
 			cells.hint.textContent=writable ? why : '';
 			const vrx=current?.mode==='auto' && current.state==='ready' && current.tls_rx_registered==='1';
 			const vready=vrx && (visionMode.value!=='both' || hw);
 			cores.forEach(c=>c.enable(vrx,hw));
-			visionMode.disabled=busy || !writable || !known(visionLabels,current?.vision_mode);
+			visionMode.disabled=busy || retrying || !writable || !known(visionLabels,current?.vision_mode);
 			visionApply.disabled=visionMode.disabled || !known(visionLabels,visionMode.value) ||
 				(visionMode.value!=='off' && !vready) ||
 				(!visionSelected && visionMode.value===current?.vision_mode && visionMode.value===current?.vision_saved);
 			cells.visionHint.textContent=!known(visionLabels,current?.vision_mode)?'':visionMode.value!=='off' && !vready?
-				'请先启用硬件优先并确认对应的 kTLS 接口已注册。':'';
-			txMode.disabled=busy || !writable || !current?.tx_mode;
+				'请检查硬件模式和 kTLS。':'';
+			txMode.disabled=busy || retrying || !writable || !current?.tx_mode;
 			txApply.disabled=txMode.disabled || (!txSelected && !policyChanged && txMode.value===current?.tx_mode) ||
 				(kernel && !isCounter(current?.tx_sw)) || (txMode.value==='eip' && !hw);
-			mode.disabled=busy || !writable || !current || (current.loaded && !current.mode);
+			mode.disabled=busy || retrying || !writable || !current || (current.loaded && !current.mode);
 			apply.disabled=mode.disabled || (!selected && !modeChanged && mode.value===(current?.mode||'cpu') && !current?.interrupted) ||
 				(mode.value==='auto' && !!current?.block) ||
 				(mode.value==='auto' && current.loaded && current.state!=='ready');
@@ -653,7 +655,20 @@ return view.extend({
 			lastGood={epoch:s.epoch,when,text:summary.filter(Boolean).join('\n'),
 				rate:cells.encrypt.textContent==='—'?null:rateText(when)};
 		}
+		// A lost transport reply does not invalidate a still-fresh driver epoch.
+		// Never renew its timestamps or enable writes before a full readback.
+		function interrupted(reason) {
+			checkAge();
+			if (!current) return failed(reason);
+			retrying=true;
+			cells.actual.textContent='正在重试';
+			cells.actual.className='ei-pill ei-warn';
+			cells.fresh.textContent=reason+' · 状态接收 '+fullStamp;
+			note.textContent='暂时保留上次读数，等待新的状态确认。';
+			controls();
+		}
 		function failed(reason) {
+			retrying=false;
 			current=null;
 			revision++;
 			measure({});
@@ -685,13 +700,19 @@ return view.extend({
 			if (!root.isConnected) return detach();
 			if (document.hidden || busy) return;
 			checkAge();
+			if (retrying) return refresh();
 			const s=current, id=generation, rev=revision;
 			if (reading || readingRate || !s?.loaded || !isEpoch(s.epoch) || !s.mode || s.state!=='ready') return;
 			const start=performance.now();
 			readingRate=true;
 			try {
 				let d;
-				try { d=await bounded(getRate(),1800); } catch (_) { d=null; }
+				try { d=await bounded(getRate(),1800); }
+				catch (_) {
+					if (!busy && id===generation && rev===revision && s===current && root.isConnected && !document.hidden)
+						checkAge();
+					return;
+				}
 				if (busy || id!==generation || rev!==revision || !root.isConnected || document.hidden || s!==current) return;
 				const elapsed=performance.now()-start;
 				if (elapsed<0 || elapsed>=1800 || !d || !isTime(d.sampled) ||
@@ -738,6 +759,7 @@ return view.extend({
 			const saved=s.saved;
 			const savedMode=known(modeLabels,saved?.mode)?modeLabels[saved.mode]:'—';
 			const savedPolicy=known(txLabels,saved?.tx_mode)?txLabels[saved.tx_mode]:'—';
+			retrying=false;
 			fullStart=rateStart=Math.min(start,performance.now()-(s.sample_age_ms||0));
 			cells.tlsDelta.textContent=tlsCompletions(current,s,'tls_');
 			cells.tlsRxDelta.textContent=tlsCompletions(current,s,'tls_rx_');
@@ -755,7 +777,7 @@ return view.extend({
 			cells.policy.textContent=s.policy_valid===true && s.tx_mode?'策略文件 · '+txLabels[s.tx_mode]:
 				s.policy_valid===false?'未读到有效策略':'策略文件 · —';
 			cells.savedPolicy.textContent='已保存 · '+savedPolicy+'　'+(s.core_present===true?
-				'检测到核心进程':s.core_present===false?'未检测到核心进程':'进程状态未知');
+				'运行中':s.core_present===false?'未运行':'状态未知');
 			cells.savedMode.textContent='已保存 · '+savedMode;
 			cells.sessions.textContent=count(s.tx_sw)+' / '+count(s.rx_sw);
 			if (!selected) mode.value=s.loaded?(s.mode||''):'cpu';
@@ -778,22 +800,23 @@ return view.extend({
 			record(s);
 			checkAge();
 		}
-		async function refresh() {
+		async function refresh(afterWrite=false) {
 			if (busy || reading || document.hidden || (mounted && !root.isConnected)) return;
 			clearTimeout(warm);
 			reading=true;
 			revision++;
 			const id=generation, start=performance.now();
+			const unavailable=afterWrite ? failed : interrupted;
 			try {
 				const gap=!current || start-fullStart>=10000;
 				const s=await bounded(getStatus(gap || graph.classList.contains('ei-empty')),4000);
 				if (mounted && !root.isConnected) return detach();
 				if (id!==generation || document.hidden) return;
 				const elapsed=performance.now()-start;
-				if (elapsed<0 || elapsed>=4000) failed('状态响应超时');
+				if (elapsed<0 || elapsed>=4000) unavailable('状态响应超时');
 				else update(s,start);
 			}
-			catch (_) { if (id===generation && !document.hidden && (!mounted || root.isConnected)) failed('状态刷新失败'); }
+			catch (_) { if (id===generation && !document.hidden && (!mounted || root.isConnected)) unavailable('状态刷新失败'); }
 			finally { if (id===generation) reading=false; }
 		}
 		async function save(load) {
@@ -804,7 +827,7 @@ return view.extend({
 				if(!r.ok) throw new Error(messages[r.error]||'切换失败，请检查系统日志');
 				selected=false;
 			} catch(e) { ui.addNotification(null,E('p',{},e.message),'error'); }
-			finally { busy=false; reading=false; await refresh(); controls(); }
+			finally { busy=false; reading=false; await refresh(true); controls(); }
 		}
 		visionMode.onchange=()=>{ visionSelected=true; controls(); };
 		visionApply.onclick=async()=>{
@@ -816,7 +839,7 @@ return view.extend({
 					messages[result.error]||'Vision 策略切换失败');
 				visionSelected=false;
 			} catch(e) { ui.addNotification(null,E('p',{},e.message),'error'); }
-			finally { busy=false; reading=false; await refresh(); controls(); }
+			finally { busy=false; reading=false; await refresh(true); controls(); }
 		};
 		txMode.onchange=()=>{ txSelected=true; controls(); };
 		txApply.onclick=async()=>{
@@ -827,11 +850,11 @@ return view.extend({
 				if(!result.ok) throw new Error(messages[result.error]||'加速策略切换失败');
 				if (Array.isArray(result.missing_rx)) {
 					const names=['tcp','ws','grpc'].filter(k=>result.missing_rx.includes(k)).map(k=>({tcp:'TCP',ws:'WS',grpc:'gRPC Lite'})[k]);
-					if (names.length) ui.addNotification(null,E('p',{},'策略已应用。部分核心缺少 '+names.join('、')+' 接收标记，请核对 sing-box 版本。'),'warning');
+					if (names.length) ui.addNotification(null,E('p',{},'已应用。'+names.join('、')+' 接收加速未检出。'),'warning');
 				}
 				txSelected=false;
 			} catch(e) { ui.addNotification(null,E('p',{},e.message),'error'); }
-			finally { busy=false; reading=false; await refresh(); controls(); }
+			finally { busy=false; reading=false; await refresh(true); controls(); }
 		};
 		mode.onchange=()=>{ selected=true;controls(); };
 		apply.onclick=()=>{
