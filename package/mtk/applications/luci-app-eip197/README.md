@@ -257,11 +257,13 @@ make defconfig
 make package/feeds/packages/xray-core/compile V=s
 ```
 
-仅在 BPI-R4 同时选择 PassWall 和 luci-app-eip197 时挂接 Xray 构建。基于 feeds 的 xray-core 26.11.9-2，生成 -3。构建检查源码归档、六个修改文件、Go 1.27.5 以及 uTLS 的版本和 go.sum。Go TLS 使用构建专用 overlay，uTLS 使用独立副本。Mihomo 与 Xray 共享 Linux 收发实现，运行策略和计数各自独立。适配其他版本需要复核 TLS 内部接口。
+仅在普通 filogic 的 BPI-R4 同时选择 PassWall 和 luci-app-eip197 时挂接 xray-core 构建。官方 packages 的 26.11.9-2 生成 -3，helloworld 的 26.11.9-6 生成 -7。上面的编译目标适用于官方源，使用 helloworld 时按安装位置选择对应的 xray-core 目标。-6 的构建会合并软件源自带的 Go overlay，并跳过 UPX 压缩，便于 LuCI 检查核心标记。
+
+PassWall 片段关闭了需要 cgo 的 XRAY_CORE_NAIVE。若需要 Naive 出站，请重新启用该选项。启用 Naive 或使用未适配的 xray-core 版本时，构建会提示并保留原版核心，Xray 加速不可用。已适配版本仍严格检查源码归档、修改文件、Go 1.27.5 以及 uTLS 的版本和 go.sum，校验不符会停止构建。Go TLS 使用构建专用 overlay，uTLS 使用独立副本。Mihomo 与 Xray 共享 Linux 收发实现，运行策略和计数各自独立。
 
 1. 在 PassWall 选择 Xray。核对运行中的进程和 /usr/bin/xray，在线更新核心可能替换加速版。
 2. 在 EIP-197 页面选择硬件优先，等待自检就绪。在「PassWall · Xray」点击「检查 Xray」。先试仅接收，再按需启用收发。两项默认关闭，策略仅作用于新连接，gRPC 复用可能要等重连。
-3. Trojan TCP 可收发，WS 和 gRPC 仅接收，UDP 保持原路径。外层须为已验证的 TLS 1.3 AES-GCM，使用普通 TCP。未匹配、内核拒绝安装时继续 Go TLS。接管后的传输错误会结束连接，避免重复发送。自定义证书验证、早期数据、额外封装等组合可能保留原路径。
+3. Trojan TCP 可收发，WS 和 gRPC 仅接收，UDP 和 Xray Mux 保持原路径。外层须为已验证的 TLS 1.3 AES-GCM，使用普通 TCP。未匹配、内核拒绝安装时继续 Go TLS。接管后的传输错误会结束连接，避免重复发送。自定义证书验证、早期数据、额外封装等组合可能保留原路径。
 4. VLESS Vision 支持 TLS、uTLS、REALITY。非直通的外层在填充结束、接收预热至少 16 KiB 且 TLS 缓冲清空后才尝试接管。发送等接收接管成功后再切换。直通保留内层 TLS，沿用原 readv/splice，分别统计上下行。splice 每 1 MiB 或结束时结算。初始握手和填充不纳入 Vision 数据计数。
 5. /var/run/mtk-xray-mode 的两列分别为 Trojan 和 Vision，取值 off、rx、both。/var/run/mtk-xray-stats 的四组分别为 TCP、WS、gRPC、Vision，每组八个小端 uint64，依次为 Go 收发、kTLS 收发、直通收发、安装失败次数。kTLS 可能由软件执行。请在板上对照同一驱动代次的硬件完成增量与错误数。
 6. 回退时在 Xray 面板把两项设为关闭并应用，等旧连接结束。切换全局软件模式会暂停新接管，保留已保存的分核心策略。

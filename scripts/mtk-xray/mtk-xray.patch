@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/transport/internet/tls/mtk_linux.go
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,23 @@
 +package tls
 +
 +import (
@@ -18,14 +18,54 @@
 +		return false
 +	}
 +	ob := obs[len(obs)-1]
-+	return ob != nil && ob.Name == "trojan" && ob.Target.Network == net.Network_TCP
++	if ob == nil || ob.Name != "trojan" || ob.Target.Network != net.Network_TCP || ob.Target.Address == nil {
++		return false
++	}
++	// Xray's mux worker also uses a TCP destination, even for UDP traffic.
++	return ob.Target.Address != net.DomainAddress("v1.mux.cool")
++}
+--- /dev/null
++++ b/transport/internet/tls/mtk_linux_test.go
+@@ -0,0 +1,31 @@
++package tls_test
++
++import (
++	"context"
++	"testing"
++
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/transport/internet/tls"
++)
++
++func TestMTKTrojan(t *testing.T) {
++	dst := net.TCPDestination(net.LocalHostIP, 443)
++	for _, tc := range []struct {
++		name string
++		ob   *session.Outbound
++		want bool
++	}{
++		{"tcp", &session.Outbound{Name: "trojan", Target: dst}, true},
++		{"udp", &session.Outbound{Name: "trojan", Target: net.UDPDestination(net.LocalHostIP, 53)}, false},
++		{"mux", &session.Outbound{Name: "trojan", Target: net.TCPDestination(net.DomainAddress("v1.mux.cool"), 9527)}, false},
++		{"other", &session.Outbound{Name: "vless", Target: dst}, false},
++		{"no address", &session.Outbound{Name: "trojan", Target: net.Destination{Network: net.Network_TCP}}, false},
++		{"missing", nil, false},
++	} {
++		ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{tc.ob})
++		if got := tls.MTKTrojan(ctx); got != tc.want {
++			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
++		}
++	}
 +}
 --- a/transport/internet/tcp/dialer.go
 +++ b/transport/internet/tcp/dialer.go
 @@ -5,0 +6 @@
 +	"github.com/xtls/xray-core/common/mtkeip"
-@@ -101,0 +103,12 @@
-+	if tcpSettings.HeaderSettings == nil && streamSettings.FinalMask == nil && tls.MTKTrojan(ctx) {
+@@ -101,2 +102,15 @@
+ 	tcpSettings := streamSettings.ProtocolSettings.(*Config)
++	if tcpSettings.HeaderSettings == nil && streamSettings.FinalMask == nil &&
++		tls.ConfigFromStreamSettings(streamSettings) != nil && tls.MTKTrojan(ctx) {
 +		switch c := conn.(type) {
 +		case *tls.Conn:
 +			if len(c.ConnectionState().VerifiedChains) > 0 {
@@ -37,6 +77,7 @@
 +			}
 +		}
 +	}
+ 	if tcpSettings.HeaderSettings != nil {
 --- a/transport/internet/websocket/dialer.go
 +++ b/transport/internet/websocket/dialer.go
 @@ -6,0 +7 @@
