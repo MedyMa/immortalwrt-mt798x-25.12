@@ -4,7 +4,10 @@ Apply after the R4 baseline and the HNAT accounting and multicast series.
 Gate new bindings until all hooks are visible and pre-existing readers
 have drained. Close that gate before withdrawing callbacks on disable,
 warm reset and probe unwind. Keep the PPE pause, timer and multicast
-cleanup order. Let admin writes wait out a concurrent warm reset.
+cleanup order. Reject only new binds so PPE replicas are still consumed.
+Validate plain as well as encapsulated bridge unicasts against the FDB.
+Pair WARP's RCU reader with hook withdrawal, and serialize PPPQ updates
+with actual debugfs state changes.
 
 Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb148ff8d56f8cd076f57dc09
 
@@ -19,7 +22,12 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  		return 0;
  	for (i = 0; i < CFG_PPE_NUM; i++)
  		hnat_account_resume(hnat_priv, i);
-@@ -1031,7 +1031,6 @@ static int __hnat_enable_hook(void)
+@@ -1027,11 +1027,10 @@ static int __hnat_enable_hook(void)
+ 	if (hnat_register_nf_hooks()) {
+ 		hnat_external_callbacks_stop();
+ 		ra_sw_nat_hook_rx = NULL;
+-		ra_sw_nat_hook_tx = NULL;
++		WRITE_ONCE(ra_sw_nat_hook_tx, NULL);
  		synchronize_net();
  		for (i = 0; i < CFG_PPE_NUM; i++)
  			hnat_account_pause(hnat_priv, i);
@@ -27,6 +35,15 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  		return -1;
  	}
  	/* register hook functions used by WHNAT module.
+@@ -1041,7 +1040,7 @@ static int __hnat_enable_hook(void)
+ 			(hnat_priv->data->version == MTK_HNAT_V2 ||
+ 			 hnat_priv->data->version == MTK_HNAT_V3) ?
+ 			 mtk_sw_nat_hook_rx : NULL;
+-		ra_sw_nat_hook_tx = mtk_sw_nat_hook_tx;
++		smp_store_release(&ra_sw_nat_hook_tx, &mtk_sw_nat_hook_tx);
+ 		ppe_dev_register_hook = mtk_ppe_dev_register_hook;
+ 		ppe_dev_unregister_hook = mtk_ppe_dev_unregister_hook;
+ 		ra_sw_nat_clear_bind_entries = foe_clear_all_bind_entries;
 @@ -1052,7 +1051,11 @@ static int __hnat_enable_hook(void)
  
  	ppe_del_entry_by_mac = entry_delete_by_mac;
@@ -40,7 +57,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  
  	return 0;
  }
-@@ -1066,20 +1069,32 @@ int hnat_enable_hook(void)
+@@ -1066,19 +1069,34 @@ int hnat_enable_hook(void)
  	return err;
  }
  
@@ -59,7 +76,8 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
 -		return 0;
 +	WRITE_ONCE(hook_toggle, 0);
  	hnat_external_callbacks_stop();
- 	ra_sw_nat_hook_tx = NULL;
+-	ra_sw_nat_hook_tx = NULL;
++	WRITE_ONCE(ra_sw_nat_hook_tx, NULL);
  	ra_sw_nat_hook_rx = NULL;
 -	if (hook_toggle)
 +	if (registered)
@@ -73,14 +91,16 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
 +	int i, hash_index;
 +	struct foe_entry *entry;
 +
++#ifdef CONFIG_MTK_HNAT_WDMA_COPY
++	hnat_unicast_disable(hnat_priv);
++#endif
 +	if (!READ_ONCE(hook_toggle))
 +		return 0;
 +	hnat_unpublish_hooks();
  	hnat_npu_mcast_abort();
  	for (i = 0; i < CFG_PPE_NUM; i++)
  		hnat_account_pause(hnat_priv, i);
- 
-@@ -1106,7 +1121,6 @@ static int __hnat_disable_hook(void)
+@@ -1106,40 +1124,52 @@ static int __hnat_disable_hook(void)
  	hnat_cache_ebl(1);
  
  	mod_timer(&hnat_priv->hnat_sma_build_entry_timer, jiffies + 3 * HZ);
@@ -88,7 +108,41 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  
  	return 0;
  }
-@@ -1123,21 +1137,15 @@ int hnat_disable_hook(void)
+ 
+ int hnat_disable_hook(void)
+ {
+ 	int err;
+ 	hnat_account_admin_lock();
+-#ifdef CONFIG_MTK_HNAT_WDMA_COPY
+-	hnat_unicast_disable(hnat_priv);
+-#endif
+ 	err = __hnat_disable_hook();
+ 	hnat_account_admin_unlock();
+ 	return err;
+ }
+ 
++/* Debugfs requests must wait out warm reset and change the shapers only
++ * when the requested transition actually succeeded.
++ */
++int hnat_toggle_hook(bool enable)
++{
++	int err = 0;
++	u32 id;
++
++	hnat_account_admin_lock();
++	if (READ_ONCE(hook_toggle) == enable)
++		goto out;
++
++	err = enable ? __hnat_enable_hook() : __hnat_disable_hook();
++	if (!err && IS_PPPQ_MODE) {
++		for (id = 0; id < MAX_PPPQ_PORT_NUM; id++)
++			hnat_qos_shaper_ebl(id, enable);
++	}
++out:
++	hnat_account_admin_unlock();
++	return err;
++}
++
  static int __hnat_warm_init(void)
  {
  	u32 foe_table_sz, foe_mib_tb_sz, ppe_id = 0;
@@ -111,8 +165,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  	hnat_npu_mcast_abort();
  
  	if (had_netevent) {
- 		unregister_netevent_notifier(&nf_hnat_netevent_nb);
-@@ -1464,14 +1472,8 @@ err_out:
+@@ -1464,13 +1494,7 @@ err_out:
  		unregister_netevent_notifier(&nf_hnat_netevent_nb);
  		hnat_netevent_registered = false;
  	}
@@ -127,7 +180,14 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  	timer_shutdown_sync(&hnat_priv->hnat_sma_build_entry_timer);
  	hnat_account_cleanup(hnat_priv);
  	for (i = 0; i < CFG_PPE_NUM; i++)
- 		hnat_stop(i);
+--- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat.h
++++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat.h
+@@ -1472,4 +1472,5 @@
+ int hnat_enable_hook(void);
+ int hnat_disable_hook(void);
++int hnat_toggle_hook(bool enable);
+ void hnat_cache_ebl(int enable);
+ bool hnat_ipv6_apply(struct mtk_hnat *h, u32 ppe);
 --- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
 +++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
 @@ -703,7 +703,7 @@ static int __entry_delete(u32 ppe_id, int index)
@@ -148,13 +208,12 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  
  	return 0;
  }
-@@ -2360,31 +2360,30 @@ static ssize_t hnat_hook_toggle_write(struct file *file, const char __user *buff
+@@ -2360,31 +2360,13 @@ static ssize_t hnat_hook_toggle_write(struct file *file, const char __user *buff
  				      size_t count, loff_t *data)
  {
  	char buf[8] = {0};
 -	int len = count;
-+	bool enable;
- 	u32 id;
+-	u32 id;
  
 -	if ((len > 8) || copy_from_user(buf, buffer, len))
 +	if (count > sizeof(buf) || copy_from_user(buf, buffer, count))
@@ -163,10 +222,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
 -	if (buf[0] == '1' && !hook_toggle) {
 -		pr_info("hook is going to be enabled !\n");
 -		hnat_enable_hook();
-+	if (buf[0] != '0' && buf[0] != '1')
-+		return count;
-+	enable = buf[0] == '1';
- 
+-
 -		if (IS_PPPQ_MODE) {
 -			for (id = 0; id < MAX_PPPQ_PORT_NUM; id++)
 -				hnat_qos_shaper_ebl(id, 1);
@@ -174,30 +230,21 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
 -	} else if (buf[0] == '0' && hook_toggle) {
 -		pr_info("hook is going to be disabled !\n");
 -		hnat_disable_hook();
-+	/* A warm reset temporarily clears the gate. Let the serialized
-+	 * operation decide whether the requested state is already active.
-+	 */
-+	if (enable ? hnat_enable_hook() : hnat_disable_hook())
-+		return -EIO;
- 
+-
 -		if (IS_PPPQ_MODE) {
 -			for (id = 0; id < MAX_PPPQ_PORT_NUM; id++)
 -				hnat_qos_shaper_ebl(id, 0);
 -		}
-+	/* A newer write may already have superseded this request. */
-+	hnat_account_admin_lock();
-+	if (IS_PPPQ_MODE && READ_ONCE(hook_toggle) == enable) {
-+		for (id = 0; id < MAX_PPPQ_PORT_NUM; id++)
-+			hnat_qos_shaper_ebl(id, enable);
- 	}
+-	}
 -
 -	return len;
-+	hnat_account_admin_unlock();
++	if ((buf[0] == '0' || buf[0] == '1') && hnat_toggle_hook(buf[0] == '1'))
++		return -EIO;
 +	return count;
  }
  
  static const struct file_operations hnat_hook_toggle_fops = {
-@@ -2686,7 +2685,7 @@ static void hnat_qos_pppq_enable(void)
+@@ -2686,7 +2668,7 @@ static void hnat_qos_pppq_enable(void)
  	u32 id, cfg;
  
  	for (id = 0; id < MAX_PPPQ_PORT_NUM; id++) {
@@ -208,14 +255,59 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  			hnat_qos_shaper_ebl(id, 0);
 --- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_nf_hook.c
 +++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_nf_hook.c
-@@ -4413,6 +4413,10 @@ static unsigned int mtk_hnat_nf_post_routing(
- 	bool tunnel_outer = false;
- #endif
+@@ -3540,8 +3540,8 @@ int mtk_sw_nat_hook_tx(struct sk_buff *skb, int gmac_no)
+ 	struct hnat_tunnel_token rx_token = {};
+ 	const struct mtk_npu_rx_meta *rx = mtk_npu_rx_meta_find(skb);
  
-+	/* During hook transitions leave forwarding to the normal stack. */
-+	if (!READ_ONCE(hook_toggle))
-+		return 0;
+-	if (skb_sec_path(skb))
+-                return NF_ACCEPT;
++	if (!READ_ONCE(hook_toggle) || skb_sec_path(skb))
++		return NF_ACCEPT;
+ 
+ 	if (skb_hnat_alg(skb) || !is_hnat_info_filled(skb) ||
+ 	    !is_magic_tag_valid(skb) || !IS_SPACE_AVAILABLE_HEAD(skb))
+@@ -4945,6 +4945,14 @@ static unsigned int mtk_hnat_nf_post_routing(
+ 	/* Check before is_hashed(), which itself filters invalid FOE indices. */
+ 	if (unlikely(hnat_invalid_index_fallback(skb)))
+ 		return hnat_diag_skip(skb, HNAT_DIAG_NO_FLOW_HASH);
 +
- #if defined(CONFIG_MEDIATEK_NETSYS_V3)
- 	if (hnat_mcast_unshare(skb))
- 		return hnat_diag_skip(skb, HNAT_DIAG_REJECTED);
++	/* Gate both TOPS outer confirmation and ordinary binds. Keep processing
++	 * keepalives and multicast copies already forwarded by the PPE.
++	 */
++	if (skb_hnat_reason(skb) == HIT_UNBIND_RATE_REACH && !READ_ONCE(hook_toggle)) {
++		hnat_mark_unbindable(skb);
++		return 0;
++	}
+ 
+ 	if (unlikely(!skb_mac_header_was_set(skb)))
+ 		return hnat_diag_skip(skb, HNAT_DIAG_NO_MAC_HEADER);
+@@ -5000,11 +5008,24 @@ static unsigned int mtk_hnat_nf_post_routing(
+ #endif
+ 	if (!hnat_parse_frame(skb, &frame))
+ 		return hnat_diag_skip(skb, HNAT_DIAG_VLAN_POLICY);
+-	if (!fn && skb_hnat_reason(skb) == HIT_UNBIND_RATE_REACH &&
+-	    (frame.vlans.count || frame.pppoe_sid || is_vlan_dev(out)) &&
+-	    netif_is_bridge_port(out) && is_unicast_ether_addr(eth_hdr(skb)->h_dest) &&
+-	    !hnat_bridge_egress(out, eth_hdr(skb)->h_dest, &frame.vlans))
+-		return hnat_diag_skip(skb, HNAT_DIAG_VLAN_POLICY);
++	/* A flooded unicast copy is not proof of the egress port, even
++	 * without a VLAN tag or PPPoE header. With br_netfilter the IP hook
++	 * can see the bridge master instead of the physical output port.
++	 */
++	if ((!fn || !frame.routed) && skb_hnat_reason(skb) == HIT_UNBIND_RATE_REACH &&
++	    is_unicast_ether_addr(eth_hdr(skb)->h_dest)) {
++		const struct net_device *port = out;
++
++#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++		if (fn)
++			port = nf_bridge_get_physoutdev(skb);
++#endif
++		if (!port || !netif_is_bridge_port(port) ||
++		    !hnat_bridge_egress(port, eth_hdr(skb)->h_dest, &frame.vlans)) {
++			hnat_mark_unbindable(skb);
++			return hnat_diag_skip(skb, HNAT_DIAG_VLAN_POLICY);
++		}
++	}
+ 	hw_path.vlans = frame.vlans;
+ 	if (out->netdev_ops->ndo_flow_offload_check) {
+ 		if (fn && !(hw_path.flags & BIT(DEV_PATH_ETHERNET)) &&
