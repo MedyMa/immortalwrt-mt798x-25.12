@@ -9829,15 +9829,6 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  				 NETIF_F_IPV6_CSUM |\
  				 NETIF_F_HW_TC)
  #define MTK_HW_FEATURES_MT7628	(NETIF_F_SG | NETIF_F_RXCSUM)
-@@ -96,7 +86,7 @@
- #define MTK_RSS_MAX_INDIRECTION_TABLE	128
- 
- /* Frame Engine Global Configuration */
--#define MTK_FE_GLO_CFG(x)	(((x) >= 8) ? 0x24 : 0x00)
-+#define MTK_FE_GLO_CFG(x)	(((x) > 8) ? 0x24 : 0x00)
- #define MTK_FE_LINK_DOWN_P(x)	BIT(((x) + 8) % 16)
- 
- /* Frame Engine Global Reset Register */
 @@ -115,11 +105,14 @@
  #define MTK_GDM1_AF		BIT(28)
  #define MTK_GDM2_AF		BIT(29)
