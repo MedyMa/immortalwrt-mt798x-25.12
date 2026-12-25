@@ -7,7 +7,8 @@ warm reset and probe unwind. Keep the PPE pause, timer and multicast
 cleanup order. Reject only new binds so PPE replicas are still consumed.
 Validate plain as well as encapsulated bridge unicasts against the FDB.
 Pair WARP's RCU reader with hook withdrawal, and serialize PPPQ updates
-with actual debugfs state changes.
+with actual debugfs state changes. Gate both 464XLAT stages and discard
+saved translation candidates after their network hooks have drained.
 
 Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb148ff8d56f8cd076f57dc09
 
@@ -57,7 +58,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  
  	return 0;
  }
-@@ -1066,19 +1069,34 @@ int hnat_enable_hook(void)
+@@ -1066,19 +1069,36 @@ int hnat_enable_hook(void)
  	return err;
  }
  
@@ -84,6 +85,8 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  		hnat_unregister_nf_hooks();
 -	synchronize_net(); /* wait networking users of the cleared raw hooks */
 +	synchronize_net();
++	/* XLAT candidates refer to the old FOE table. Both NF users have drained. */
++	memset(headroom, 0, sizeof(headroom));
 +}
 +
 +static int __hnat_disable_hook(void)
@@ -100,7 +103,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  	hnat_npu_mcast_abort();
  	for (i = 0; i < CFG_PPE_NUM; i++)
  		hnat_account_pause(hnat_priv, i);
-@@ -1106,40 +1124,52 @@ static int __hnat_disable_hook(void)
+@@ -1106,40 +1126,52 @@ static int __hnat_disable_hook(void)
  	hnat_cache_ebl(1);
  
  	mod_timer(&hnat_priv->hnat_sma_build_entry_timer, jiffies + 3 * HZ);
@@ -165,7 +168,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  	hnat_npu_mcast_abort();
  
  	if (had_netevent) {
-@@ -1464,13 +1494,7 @@ err_out:
+@@ -1464,13 +1496,7 @@ err_out:
  		unregister_netevent_notifier(&nf_hnat_netevent_nb);
  		hnat_netevent_registered = false;
  	}
@@ -255,7 +258,19 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  			hnat_qos_shaper_ebl(id, 0);
 --- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_nf_hook.c
 +++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_nf_hook.c
-@@ -3540,8 +3540,8 @@ int mtk_sw_nat_hook_tx(struct sk_buff *skb, int gmac_no)
+@@ -990,9 +990,10 @@
+ static void mtk_464xlat_pre_process(struct sk_buff *skb)
+ {
+ 	struct foe_entry *foe;
+ 
+-	if (skb_hnat_entry(skb) >= hnat_priv->foe_etry_num ||
++	if (!READ_ONCE(hook_toggle) ||
++	    skb_hnat_entry(skb) >= hnat_priv->foe_etry_num ||
+ 	    skb_hnat_ppe(skb) >= CFG_PPE_NUM)
+ 		return;
+ 
+ 	foe = &hnat_priv->foe_table_cpu[skb_hnat_ppe(skb)][skb_hnat_entry(skb)];
+@@ -3540,8 +3541,8 @@ int mtk_sw_nat_hook_tx(struct sk_buff *skb, int gmac_no)
  	struct hnat_tunnel_token rx_token = {};
  	const struct mtk_npu_rx_meta *rx = mtk_npu_rx_meta_find(skb);
  
@@ -266,7 +281,26 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  
  	if (skb_hnat_alg(skb) || !is_hnat_info_filled(skb) ||
  	    !is_magic_tag_valid(skb) || !IS_SPACE_AVAILABLE_HEAD(skb))
-@@ -4945,6 +4945,14 @@ static unsigned int mtk_hnat_nf_post_routing(
+@@ -4260,12 +4261,18 @@
+ static int mtk_464xlat_post_process(struct sk_buff *skb, const struct net_device *out)
+ {
+ 	struct foe_entry *foe, entry = {};
+ 	u32 hash;
+ 	bool l2w;
+ 
++	/* XLAT can publish from saved metadata before the ordinary bind gate.
++	 * Fall through to normal replica handling while hooks are changing.
++	 */
++	if (!READ_ONCE(hook_toggle))
++		return -1;
++
+ 	if (skb->protocol == htons(ETH_P_IPV6))
+ 		l2w = true;
+ 	else if (skb->protocol == htons(ETH_P_IP))
+ 		l2w = false;
+ 	else
+ 		return -1;
+@@ -4945,6 +4952,14 @@ static unsigned int mtk_hnat_nf_post_routing(
  	/* Check before is_hashed(), which itself filters invalid FOE indices. */
  	if (unlikely(hnat_invalid_index_fallback(skb)))
  		return hnat_diag_skip(skb, HNAT_DIAG_NO_FLOW_HASH);
@@ -281,7 +315,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  
  	if (unlikely(!skb_mac_header_was_set(skb)))
  		return hnat_diag_skip(skb, HNAT_DIAG_NO_MAC_HEADER);
-@@ -5000,11 +5008,24 @@ static unsigned int mtk_hnat_nf_post_routing(
+@@ -5000,11 +5015,24 @@ static unsigned int mtk_hnat_nf_post_routing(
  #endif
  	if (!hnat_parse_frame(skb, &frame))
  		return hnat_diag_skip(skb, HNAT_DIAG_VLAN_POLICY);
