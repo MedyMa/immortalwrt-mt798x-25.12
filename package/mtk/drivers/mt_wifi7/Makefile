@@ -7,7 +7,7 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=mt_wifi7
-PKG_RELEASE:=81
+PKG_RELEASE:=87
 P4REV:=
 include $(CURDIR)/../mt-wifi7-source.mk
 PKG_BUILD_DIR:=$(KERNEL_BUILD_DIR)/$(PKG_NAME)
@@ -345,7 +345,7 @@ endif
 ifneq ($(CONFIG_MTK_WIFI7_CFG80211_SUPPORT),y)
   KCONFIG:=CONFIG_MTK_VENDOR_WEXT=y
 endif
-  DEPENDS:=blkid +MTK_WIFI7_CFG80211_SUPPORT:kmod-cfg80211 \
+  DEPENDS:=blkid +KERNEL_NF_HNAT_CT_SOURCES:kmod-nf-conntrack +MTK_WIFI7_CFG80211_SUPPORT:kmod-cfg80211 \
 	+MTK_WIFI7_OSAL_SUPPORT:kmod-mt_wifi_osal \
 	+!MTK_WIFI7_OSAL_SUPPORT:kmod-mt_wifi_cmn
 ifeq ($(CONFIG_MTK_CONNINFRA_APSOC),y)
