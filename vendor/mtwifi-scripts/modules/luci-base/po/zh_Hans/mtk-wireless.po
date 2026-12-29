@@ -1,0 +1,497 @@
+msgid ""
+msgstr ""
+"Language: zh_Hans\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "A-MSDU"
+msgstr "MSDU聚合（A-MSDU）"
+
+msgid "AP count"
+msgstr "接入点数量"
+
+msgid "Absolute path on the router. Entries are combined with the list above."
+msgstr "填写路由器上的绝对路径。文件条目会与上方列表合并。"
+
+msgid "Allow a WPS registrar on the attached network bridge."
+msgstr "允许该网络桥上的 WPS 注册器管理此接入点。"
+
+msgid "Allowed primary channels"
+msgstr "允许的主信道"
+
+msgid "Automatic channel selection algorithm"
+msgstr "自动选频算法"
+
+msgid "Automatic channel selection could not read the radio channel list."
+msgstr "自动选频无法读取电台的信道列表。"
+
+msgid "Automatic selection may use these channels or channel ranges such as 36-48. Leave empty to use the radio channel list."
+msgstr "自动选频可使用这些信道或信道范围，例如 36-48。留空时使用电台的可用信道列表。"
+
+msgid "Automatic selection skips these additional channels."
+msgstr "自动选频时额外跳过这些信道。"
+
+msgid "Channel busy time"
+msgstr "信道忙碌时间"
+
+msgid "Channel load (CCA)"
+msgstr "信道负载（CCA）"
+
+msgid "Checking for radar (DFS CAC)"
+msgstr "正在检测雷达（DFS CAC）"
+
+msgid "Default (channel busy time)"
+msgstr "默认（信道忙碌时间）"
+
+msgid "Enable MAC address translation on this uplink. Locking the BSSID does not enable it."
+msgstr "在此上联启用 MAC 地址转换。锁定 BSSID 时需单独设置。"
+
+msgid "Enter an absolute file path."
+msgstr "请输入文件的绝对路径。"
+
+msgid "Enter valid channel numbers for this frequency band."
+msgstr "请输入该频段的有效信道号码。"
+
+msgid "Exclude DFS channels from automatic selection"
+msgstr "自动选频时跳过 DFS 信道"
+
+msgid "Excluded channels"
+msgstr "排除的信道"
+
+msgid "Implicit transmit beamforming"
+msgstr "隐式发射波束成形"
+
+msgid "MAC address list file"
+msgstr "MAC 地址列表文件"
+
+msgid "MAC address repeater"
+msgstr "MAC 地址中继"
+
+msgid "MLO links confirmed at apply"
+msgstr "应用设置时已确认 MLO 链路"
+
+msgid "MediaTek airtime fairness"
+msgstr "联发科空口时间公平性"
+
+msgid "MediaTek mWDS"
+msgstr "联发科 mWDS"
+
+msgid "MediaTek mWDS cannot be combined with WDS, MLO or MAC repeater on the same interface."
+msgstr "同一接口上的联发科 mWDS 与 WDS、MLO 或 MAC 地址中继互斥。"
+
+msgid "MediaTek spatial reuse"
+msgstr "联发科空间复用"
+
+msgid "No channel matches the automatic channel selection settings."
+msgstr "没有符合自动选频设置的信道。"
+
+msgid "Previous wireless configuration restored"
+msgstr "已恢复上一次生效的无线配置"
+
+msgid "RSN overriding"
+msgstr "RSN 覆盖"
+
+msgid "Select a primary channel from the 6 GHz PSC list using a channel load algorithm."
+msgstr "使用信道负载算法从 6 GHz PSC 列表中选择主信道。"
+
+msgid "Selecting a wireless channel"
+msgstr "正在选择无线信道"
+
+msgid "The MAC address filter exceeds the driver capacity."
+msgstr "MAC 地址过滤条目超过驱动容量。"
+
+msgid "The MAC address filter file contains invalid or conflicting entries."
+msgstr "MAC 地址过滤文件包含无效或冲突的条目。"
+
+msgid "The access point did not become ready in time."
+msgstr "接入点在规定时间内未就绪。"
+
+msgid "The access point failed to start."
+msgstr "接入点启动失败。"
+
+msgid "The access point status could not be read."
+msgstr "无法读取接入点状态。"
+
+msgid "The automatic channel selection list contains an invalid channel."
+msgstr "自动选频列表中包含无效信道。"
+
+msgid "The configured frequency band does not match the wireless radio."
+msgstr "配置的频段与实体电台不匹配。"
+
+msgid "This wireless build supports only 6 GHz indoor AP power mode."
+msgstr "此无线构建仅支持 6 GHz 室内低功率接入点。"
+
+msgid "Use 6 GHz preferred scanning channels"
+msgstr "使用 6 GHz 首选扫描信道"
+
+msgid "Use MediaTek four-address bridging with a peer configured for mWDS."
+msgstr "对端启用 mWDS 后，可使用联发科四地址桥接。"
+
+msgid "Use a channel load algorithm with 6 GHz PSC selection."
+msgstr "6 GHz PSC 自动选频需要使用信道负载算法。"
+
+msgid "Use the radio policy when this setting is empty. Standard RSN information takes priority."
+msgstr "留空时使用电台策略。优先使用标准 RSN 信息。"
+
+msgid "WPS client setup"
+msgstr "通过 WPS 配置客户端"
+
+msgid "WPS external registrar"
+msgstr "WPS 外部注册器"
+
+msgid "Waiting for the access point"
+msgstr "正在等待接入点就绪"
+
+msgid "Always use 40 MHz even when the secondary channel overlaps. This does not comply with IEEE 802.11n coexistence requirements."
+msgstr "即使辅助信道重叠也使用 40 MHz，这不符合 IEEE 802.11n 共存要求。"
+
+msgid "An access point already belongs to another MLO group"
+msgstr "所选无线接口已属于其他 MLO 组"
+
+msgid "Another MLO operation is in progress"
+msgstr "另一个 MLO 操作正在进行"
+
+msgid "Apply or discard other wireless changes before managing MLO."
+msgstr "请先应用或放弃其他无线更改，再管理 MLO。"
+
+msgid "Apply other wireless changes first, then reopen the interface to manage MLO."
+msgstr "请先应用其他无线设置，再重新打开接口管理 MLO。"
+
+msgid "Applying"
+msgstr "应用中"
+
+msgid "Applying MLO changes"
+msgstr "正在应用 MLO 更改"
+
+msgid "Applying failed. Check the recovery status before retrying"
+msgstr "应用失败，请检查恢复状态后再重试"
+
+msgid "Auto"
+msgstr "自动"
+
+msgid "Auto Block ACK"
+msgstr "自动块确认"
+
+msgid "Broadcast TWT"
+msgstr "广播 TWT"
+
+msgid "Change summary"
+msgstr "变更摘要"
+
+msgid "Choose two or three radios on different bands."
+msgstr "选择两个或三个不同频段的无线接口。"
+
+msgid "Close and restore"
+msgstr "关闭并恢复"
+
+msgid "Configuration applied · MLO link unverified"
+msgstr "配置已应用 · 多链路状态未验证"
+
+msgid "Could not save MLO recovery data"
+msgstr "无法保存 MLO 恢复数据"
+
+msgid "Current name"
+msgstr "当前名称"
+
+msgid "DFS"
+msgstr "动态频率选择（DFS）"
+
+msgid "Distance to the farthest client in meters."
+msgstr "距离最远客户端的距离，单位为米。"
+
+msgid "EHT Restricted TWT"
+msgstr "EHT 受限 TWT"
+
+msgid "Enable MLO"
+msgstr "启用 MLO"
+
+msgid "Enter a valid wireless name"
+msgstr "请输入有效的无线名称"
+
+msgid "Failed to load the wireless configuration"
+msgstr "无法加载无线配置"
+
+msgid "Finish the other MLO change before starting another one."
+msgstr "请先完成当前 MLO 操作，再开始其他操作。"
+
+msgid "Frequency"
+msgstr "频段"
+
+msgid "HE LDPC (all AP BSSIDs)"
+msgstr "HE LDPC（所有 AP BSSID）"
+
+msgid "IEEE 802.11h (DFS)"
+msgstr "IEEE 802.11h（DFS）"
+
+msgid "Include the access point currently being edited."
+msgstr "必须包含当前正在编辑的无线接口。"
+
+msgid "Individual TWT"
+msgstr "独立 TWT"
+
+msgid "Individual and broadcast TWT"
+msgstr "独立和广播 TWT"
+
+msgid "Keep existing password"
+msgstr "沿用现有密码"
+
+msgid "Kick low RSSI station threshold"
+msgstr "弱信号剔除阈值"
+
+msgid "Leave unset to preserve the profile setting."
+msgstr "留空可保留配置文件中的设置。"
+
+msgid "Legacy MLO flags occupy these radios. Turn off the old group before choosing radios."
+msgstr "旧版 MLO 配置占用了这些射频。请先关闭旧组，再选择需要的频段。"
+
+msgid "Legacy MLO settings"
+msgstr "旧版 MLO 配置"
+
+msgid "Long"
+msgstr "长"
+
+msgid "MLO could not be applied; the previous wireless settings were restored."
+msgstr "MLO 应用失败，已恢复之前的无线设置。"
+
+msgid "MLO is off by default. Choose radios to create a group; security and passwords are not changed."
+msgstr "MLO 默认关闭。开启后，同一分组需使用相同的无线名称和安全设置。"
+
+msgid "MLO is only available for supported vendor EHT access points"
+msgstr "MLO 仅支持兼容的厂商 EHT AP"
+
+msgid "MLO recovery data is damaged; do not overwrite it"
+msgstr "MLO 恢复数据已损坏，请勿覆盖"
+
+msgid "MLO status"
+msgstr "MLO 状态"
+
+msgid "MLO was not applied"
+msgstr "MLO 未应用"
+
+msgid "MU-MIMO DL"
+msgstr "下行 MU-MIMO"
+
+msgid "MU-MIMO UL"
+msgstr "上行 MU-MIMO"
+
+msgid "MU-MIMO beamforming"
+msgstr "MU-MIMO 波束成形"
+
+msgid "Manage"
+msgstr "管理"
+
+msgid "Needs attention"
+msgstr "需要检查"
+
+msgid "New name"
+msgstr "新名称"
+
+msgid "No MLO group is available; close an existing group first."
+msgstr "没有可用的 MLO 组；请先关闭现有组。"
+
+msgid "No MLO group number is available"
+msgstr "没有可用的 MLO 组"
+
+msgid "OFDMA DL"
+msgstr "下行 OFDMA"
+
+msgid "OFDMA UL"
+msgstr "上行 OFDMA"
+
+msgid "Only legacy MLO flags are cleared. Wireless names, passwords and network bindings are preserved."
+msgstr "此操作仅关闭旧版 MLO 标志，保留现有无线名称、密码和网络绑定。"
+
+msgid "Passwords, security settings and network bindings will not change."
+msgstr "不会更改密码、安全设置和网络绑定。"
+
+msgid "Percentage of the driver power limit. Regulatory and calibration limits still apply."
+msgstr "驱动功率上限的百分比，实际发射功率仍受法规和校准限制。"
+
+msgid "Please wait…"
+msgstr "请稍候…"
+
+msgid "Recovery failed; use the recovery action again after checking the settings"
+msgstr "恢复失败，请检查设置后再次尝试恢复"
+
+msgid "Restore failed"
+msgstr "恢复失败"
+
+msgid "Review changes"
+msgstr "预览变更"
+
+msgid "Review the MLO changes before saving this interface."
+msgstr "保存此接口前，请先预览 MLO 更改。"
+
+msgid "Review the changes again after changing the selection or wireless name."
+msgstr "更改所选接口或无线名称后，请重新预览。"
+
+msgid "Save this interface, then choose Save & Apply."
+msgstr "先保存此接口，再点击“保存并应用”。"
+
+msgid "Save this interface, then choose Save & Apply. Reopen it to select MLO radios."
+msgstr "请先保存此接口并点击“保存并应用”，再重新打开以选择 MLO 射频。"
+
+msgid "Saved · runtime not verified"
+msgstr "已保存 · 运行状态待验证"
+
+msgid "Security settings do not match"
+msgstr "安全设置不一致"
+
+msgid "Security settings match. Password and security settings will remain unchanged."
+msgstr "安全设置一致；不会更改密码和安全设置。"
+
+msgid "Select no more than one access point per radio"
+msgstr "每个射频最多选择一个无线接口"
+
+msgid "Select one access point per radio."
+msgstr "每个射频只能选择一个无线接口。"
+
+msgid "Select radios"
+msgstr "选择射频"
+
+msgid "Select two or three access points"
+msgstr "请选择两个或三个无线接口"
+
+msgid "Select two or three access points."
+msgstr "请选择两个或三个无线接口。"
+
+msgid "Settings changed outside this page; recovery was stopped"
+msgstr "检测到其他位置的设置变更，已停止恢复"
+
+msgid "Settings changed outside this page; review them before continuing"
+msgstr "设置已在其他位置更改，请检查后再继续"
+
+msgid "Short"
+msgstr "短"
+
+msgid "Stage legacy MLO removal"
+msgstr "关闭旧版 MLO 配置"
+
+msgid "Station associate threshold"
+msgstr "弱信号接入阈值"
+
+msgid "Target Wake Time"
+msgstr "目标唤醒时间（TWT）"
+
+msgid "The MLO operation failed"
+msgstr "MLO 操作失败"
+
+msgid "The MLO request is invalid"
+msgstr "MLO 请求无效"
+
+msgid "The MLO service returned invalid data"
+msgstr "MLO 服务返回了无效数据"
+
+msgid "The original wireless names will be restored."
+msgstr "关闭后将恢复原无线名称。"
+
+msgid "The selected access point is no longer available"
+msgstr "所选无线接口已不可用"
+
+msgid "The selected access points will use this name."
+msgstr "所选无线接口将使用此无线名称。"
+
+msgid "This MLO operation is not allowed"
+msgstr "不允许执行此 MLO 操作"
+
+msgid "This access point is not available for MLO."
+msgstr "当前无线接口不能用于 MLO。"
+
+msgid "This driver supports one MLO group; close it before creating another."
+msgstr "当前驱动仅支持一个 MLO 组；如需新建，请先关闭现有组。"
+
+msgid "This security mode cannot be checked safely"
+msgstr "无法安全校验此加密方式"
+
+msgid "Transmit Burst"
+msgstr "连续发送"
+
+msgid "Transmit Preamble"
+msgstr "发送前导码"
+
+msgid "U-APSD"
+msgstr "U-APSD 省电模式"
+
+msgid "Use profile setting"
+msgstr "使用配置文件设置"
+
+msgid "VHT 1024-QAM (5 GHz)"
+msgstr "VHT 1024-QAM（5 GHz）"
+
+msgid "Vendor VHT extension; this is separate from HE/EHT QAM negotiation."
+msgstr "厂商 VHT 扩展，独立于 HE/EHT 的 QAM 协商。"
+
+msgid "Waiting for wireless confirmation"
+msgstr "等待无线服务确认"
+
+msgid "Wireless HWNAT"
+msgstr "无线硬件加速"
+
+msgid "Wireless changes are not confirmed; the recovery record is saved for another attempt."
+msgstr "无线配置尚未确认；恢复记录已保存，可稍后重试。"
+
+msgid "Wireless is still applying or restoring. The recovery record is saved; check again later."
+msgstr "无线配置仍在应用或恢复；恢复记录已保存，请稍后查看。"
+
+msgid "Wireless name"
+msgstr "无线名称"
+
+msgid "Wireless reload failed; the saved configuration needs attention"
+msgstr "无线重载失败，已保存的配置需要检查"
+
+msgid "Wireless settings changed. Reload this page before clearing legacy MLO flags."
+msgstr "无线配置已变化，请刷新页面后再清理旧版 MLO 配置。"
+
+msgid "Wireless settings have not been confirmed; recovery remains available for retry."
+msgstr "无线设置尚未确认应用，恢复记录会保留以便重试。"
+
+msgid "Your settings will be checked before restoring. If they changed elsewhere, you will be asked what to do."
+msgstr "关闭前会核对配置；如检测到其他修改，会提示处理，避免覆盖。"
+
+msgid "Zero-Wait DFS"
+msgstr "零等待 DFS"
+
+msgid "Wireless devices are being rebuilt. Connections may briefly disconnect."
+msgstr "正在重建无线设备，连接可能短暂中断。"
+
+msgid "Wireless rebuild failed. Check the wireless status before retrying."
+msgstr "无线重建失败，请检查无线状态后重试。"
+
+msgid "This change requires restarting the wireless driver."
+msgstr "此更改需要重启无线驱动。"
+
+msgid "This wireless driver does not support dynamic or per-station VLANs."
+msgstr "当前无线驱动不支持动态 VLAN 或按客户端分配 VLAN。"
+
+msgid "Wireless rebuild failed; the previous configuration has been restored."
+msgstr "无线重建失败，已恢复之前的配置。"
+
+msgid "Wireless rebuild failed; manual recovery is required."
+msgstr "无线重建失败，需要手动恢复。"
+
+msgid "Apply or discard other wireless changes before retrying."
+msgstr "重试前请先应用或放弃其他无线更改。"
+
+msgid "Wireless rebuild requested. Refresh the wireless status shortly."
+msgstr "已请求重建无线，请稍后刷新无线状态。"
+
+msgid "Could not request a wireless rebuild."
+msgstr "无法请求重建无线。"
+
+msgid "Secondary 80 MHz channel"
+msgstr "第二段 80 MHz 信道"
+
+msgid "Select secondary channel"
+msgstr "请选择第二段信道"
+
+msgid "Select two permitted, non-adjacent 80 MHz channel segments."
+msgstr "请选择两个合法且互不相邻的 80 MHz 信道段。"
+
+msgid "Invalid wireless band, mode or bandwidth."
+msgstr "无线频段、模式或频宽无效。"
+
+msgid "Wireless band or channel information is unavailable. Refresh before saving."
+msgstr "无线频段或信道信息不可用，请刷新后再保存。"
+
+msgid "Enabled by default on Wi-Fi 7 radios. Explicit settings are preserved."
+msgstr "Wi-Fi 7 电台默认启用，保留已明确保存的设置。"
