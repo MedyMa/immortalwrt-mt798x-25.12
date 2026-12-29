@@ -1,0 +1,650 @@
+Subject: [PATCH] hostapd: quiesce ACS and snapshot runtime BSS and MLD control
+
+Adapt MediaTek softmac_hostapd e88e1e2, 30048b4 and 4f1b4e8.
+Keep the local driver and ucode lifetimes. Snapshot configured BSSes
+before touching a link, keep the original per-BSS intent on rollback
+and treat missing driver operations as unsupported.
+The vendor driver reports the MLD address in its link notification.
+Do not replace it with a BSSID or use a live ml_group after shutdown.
+
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -172,3 +172,8 @@
+ 	unsigned int started:1;
+ 	unsigned int disabled:1;
++	unsigned int user_disabled:1;
++#ifdef CONFIG_MTK_IEEE80211BE
++	u8 runtime_mld_addr[ETH_ALEN];
++	u8 runtime_mld_group;
++#endif
+ 	unsigned int reenable_beacon:1;
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -1359,4 +1359,5 @@
+ 
+-	if (conf->bss_load_update_period && bss_load_update_init(hapd)) {
++	if (!hapd->user_disabled && conf->bss_load_update_period &&
++	    bss_load_update_init(hapd)) {
+ 		wpa_printf(MSG_ERROR, "BSS Load initialization failed");
+ 		return -1;
+@@ -1389,3 +1390,4 @@
+ 
+-	if (!conf->start_disabled && ieee802_11_set_beacon(hapd) < 0)
++	if (!hapd->user_disabled && !conf->start_disabled &&
++	    ieee802_11_set_beacon(hapd) < 0)
+ 		return -1;
+@@ -1392,4 +1394,4 @@
+ 
+-	if (flush_old_stations && !conf->start_disabled &&
++	if (flush_old_stations && !hapd->user_disabled && !conf->start_disabled &&
+ 	    conf->broadcast_deauth) {
+ 		u8 addr[ETH_ALEN];
+@@ -2827,5 +2829,11 @@
+ 		!!(hapd_iface->drv_flags &
+ 		   WPA_DRIVER_FLAGS_AP_TEARDOWN_SUPPORT);
++
++	/* A delayed ACS result must not re-enter a disabled interface. */
++	if (hapd_iface->state == HAPD_IFACE_ACS) {
++		hapd_iface->scan_cb = NULL;
++		acs_cleanup(hapd_iface);
++	}
+ 
+ #ifdef NEED_AP_MLME
+ 	for (j = 0; j < hapd_iface->num_bss; j++)
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -1899,4 +1899,7 @@
+ 	int res, ret = -1;
++
++	if (hapd->user_disabled)
++		return 0;
+ 
+ 	if (!hapd->drv_priv) {
+ 		wpa_printf(MSG_ERROR, "Interface is disabled");
+@@ -1980,3 +1983,9 @@
++
++
++int ieee802_11_set_beacon_per_bss_only(struct hostapd_data *hapd)
++{
++	return __ieee802_11_set_beacon(hapd);
++}
+ 
+ 
+ int ieee802_11_set_beacon(struct hostapd_data *hapd)
+--- a/src/ap/beacon.h
++++ b/src/ap/beacon.h
+@@ -16,4 +16,5 @@
+ 		      const struct ieee80211_mgmt *mgmt, size_t len,
+ 		      int ssi_signal);
++int ieee802_11_set_beacon_per_bss_only(struct hostapd_data *hapd);
+ int ieee802_11_set_beacon(struct hostapd_data *hapd);
+ int ieee802_11_set_beacons(struct hostapd_iface *iface);
+--- a/src/ap/ctrl_iface_ap.c
++++ b/src/ap/ctrl_iface_ap.c
+@@ -877,5 +877,6 @@
+ 				  "bssid[%d]=" MACSTR "\n"
+ 				  "ssid[%d]=%s\n"
+-				  "num_sta[%d]=%d\n",
++				  "num_sta[%d]=%d\n"
++				  "user_disabled[%d]=%d\n",
+ 				  (int) i, bss->conf->iface,
+ 				  (int) i, MAC2STR(bss->own_addr),
+@@ -884,4 +885,5 @@
+ 					       bss->conf->ssid.ssid_len),
+-				  (int) i, bss->num_sta);
++				  (int) i, bss->num_sta,
++				  (int) i, bss->user_disabled);
+ 		if (os_snprintf_error(buflen - len, ret))
+ 			return len;
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -1000,4 +1000,7 @@
+ 
++	err = -1;
+ 	for (i = 0; i < iface->num_bss; i++) {
++		if (!iface->bss[i]->started || iface->bss[i]->user_disabled)
++			continue;
+ 		err = hostapd_switch_channel(iface->bss[i], &csa_settings);
+ 		if (err)
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -1910,10 +1910,40 @@
+ 		u8 mld_grp_idx, u8 link_id, u8 *mld_addr)
+ {
++	if (!mld_addr)
++		return;
+ 	wpa_printf(MSG_DEBUG, "ML: hostapd_event_bss_mlo_info, hapd:%p, add link:%u, mld_grp_idx=%u, link_id=%u, MLD addr " MACSTR "\n", hapd, event_id, mld_grp_idx, link_id, MAC2STR(mld_addr));
+-	if (event_id == 0)
++	if (event_id == 0) {
++#ifdef CONFIG_MTK_IEEE80211BE
++		struct wpa_ml_group *group;
++		size_t i;
++
++		/* A duplicate add may return -1 for an existing member. Use
++		 * the group's actual membership, not the event alone. */
+ 		ml_group_init(hapd, mld_grp_idx, link_id, mld_addr);
+-	else if (event_id == 1)
++		group = hapd->ml_group;
++		os_memset(hapd->runtime_mld_addr, 0, ETH_ALEN);
++		if (!group || group->ml_group_id != mld_grp_idx || !group->links)
++			return;
++		for (i = 0; i < group->ml_link_num; i++) {
++			struct hostapd_data *b = group->links[i].ctx;
++
++			if (!b || b->ml_group != group)
++				continue;
++			b->runtime_mld_group = group->ml_group_id;
++			if (is_multicast_ether_addr(group->ml_addr))
++				os_memset(b->runtime_mld_addr, 0, ETH_ALEN);
++			else
++				os_memcpy(b->runtime_mld_addr, group->ml_addr, ETH_ALEN);
++		}
++#else
++		ml_group_init(hapd, mld_grp_idx, link_id, mld_addr);
++#endif
++	} else if (event_id == 1) {
++#ifdef CONFIG_MTK_IEEE80211BE
++		if (!hapd->user_disabled)
++			os_memset(hapd->runtime_mld_addr, 0, ETH_ALEN);
++#endif
+ 		ml_group_deinit_for_reconfig(hapd);
+-	else
++	} else
+ 		wpa_printf(MSG_DEBUG, "ML: hostapd_event_bss_mlo_info, invalid add link event id:%u, it shall be 0 or 1\n", event_id);
+ }
+@@ -2072,4 +2102,4 @@
+ 		wpa_msg(hapd->msg_ctx, MSG_INFO, INTERFACE_ENABLED);
+-		if (hapd->disabled && hapd->started) {
++		if (hapd->disabled && hapd->started && !hapd->user_disabled) {
+ 			hapd->disabled = 0;
+ 			/*
+@@ -2085,4 +2115,4 @@
+ #ifdef NEED_AP_MLME
+-		} else if (hapd->disabled && hapd->iface->cac_started) {
++		} else if (hapd->disabled && !hapd->user_disabled && hapd->iface->cac_started) {
+ 			wpa_printf(MSG_DEBUG, "DFS: restarting pending CAC");
+ 			hostapd_handle_dfs(hapd->iface);
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -6251,6 +6251,6 @@
+ 
+-	if (len < 24)
++	if (!hapd->started || hapd->user_disabled || len < 24)
+ 		return 0;
+ 
+ 	if (fi && fi->freq)
+ 		freq = fi->freq;
+@@ -7224,3 +7224,3 @@
+ 
+-			if (!bss || !bss->conf || !bss->started)
++			if (!bss || !bss->conf || !bss->started || bss->user_disabled)
+ 				continue;
+@@ -7446,3 +7446,3 @@
+ 			bss = iface->bss[i];
+-			if (!bss || !bss->conf || !bss->started)
++			if (!bss || !bss->conf || !bss->started || bss->user_disabled)
+ 				continue;
+--- a/src/ml/ml_common.c
++++ b/src/ml/ml_common.c
+@@ -810,12 +810,14 @@
+ 				k++;
+ 			}
++			/* Shrinking can lose all surviving links on allocation
++			 * failure. The final detach frees the array below. */
+ 			ml_group->ml_link_num--;
+-			if (ml_group->ml_link_num >=0 && ml_group->ml_link_num <16) {
+-				wpa_printf(MSG_INFO, "ML: mlo reconfig free the link num:%zu, links:%p", ml_group->ml_link_num + 1, &ml_group->links[ml_group->ml_link_num]);
+-				ml_group->links = os_realloc_array(ml_group->links, ml_group->ml_link_num, sizeof(struct wpa_ml_link));
+-			}
++			os_memset(&ml_group->links[k], 0, sizeof(*link));
++			break;
+ 		}
+ 	}
+ 
+ 	hapd->ml_group = NULL;
++	if (ml_group->ml_link_num && ml_group->ctx == hapd)
++		ml_group->ctx = ml_group->links[0].ctx;
+ 	if (ml_group->ml_link_num == 0 && ml_group->links) {
+@@ -850,4 +852,6 @@
+ 	}
+ 
+ 	hapd->ml_group = NULL;
++	if (ml_group->ml_link_num && ml_group->ctx == hapd)
++		ml_group->ctx = ml_group->links[0].ctx;
+ 	if (ml_group->ml_link_num == 0 && ml_group->links) {
+--- a/hostapd/ctrl_iface.c
++++ b/hostapd/ctrl_iface.c
+@@ -60,2 +60,3 @@
+ #include "ap/beacon.h"
++#include "ap/bss_load.h"
+ #include "ap/neighbor_db.h"
+@@ -1357,7 +1358,371 @@
++
++
++/* Runtime intent is independent of driver link events and initial setup. */
++static void ctrl_mark_iface(struct hostapd_iface *iface, int disabled)
++{
++	size_t i;
++
++	for (i = 0; i < iface->num_bss; i++)
++		iface->bss[i]->user_disabled = disabled;
++}
++
++
++static int ctrl_set_iface(struct hostapd_iface *iface, int enable)
++{
++	size_t i;
++
++	if (!iface || !iface->num_bss || !iface->bss)
++		return -1;
++	for (i = 0; i < iface->num_bss; i++)
++		if (!iface->bss[i])
++			return -1;
++	if (enable) {
++		if (iface->bss[0]->drv_priv)
++			return 0;
++		ctrl_mark_iface(iface, 0);
++		if (hostapd_enable_iface(iface) < 0) {
++			if (iface->bss[0]->drv_priv)
++				hostapd_disable_iface(iface);
++			ctrl_mark_iface(iface, 1);
++			return -1;
++		}
++	} else if (iface->bss[0]->drv_priv) {
++		size_t count = iface->num_bss;
++		u8 *previous = os_calloc(count, sizeof(*previous));
++		int ret;
++
++		if (!previous)
++			return -1;
++		for (i = 0; i < count; i++)
++			previous[i] = iface->bss[i]->user_disabled;
++		/* Driver link deletion can run synchronously during disable. */
++		ctrl_mark_iface(iface, 1);
++		ret = hostapd_disable_iface(iface);
++		if (ret < 0 && iface->num_bss == count)
++			for (i = 0; i < count; i++)
++				iface->bss[i]->user_disabled = previous[i];
++		os_free(previous);
++		return ret;
++	} else {
++		ctrl_mark_iface(iface, 1);
++	}
++	return 0;
++}
++
++
++static int ctrl_mbssid(struct hostapd_iface *iface)
++{
++#ifdef CONFIG_IEEE80211AX
++	return iface->bss[0]->conf->dot11vmbssid;
++#else
++	(void) iface;
++	return 0;
++#endif
++}
++
++
++static int ctrl_bss_ready(struct hostapd_data *hapd)
++{
++	struct hostapd_iface *iface = hapd->iface;
++	size_t i;
++	int beaconing = 0;
++
++	if (!iface || !iface->conf || !iface->num_bss || !iface->bss ||
++	    !iface->bss[0] || !iface->bss[0]->conf || !hapd->conf)
++		return 0;
++	if (iface->bss[0]->drv_priv) {
++		if (iface->state != HAPD_IFACE_ENABLED || iface->cac_started)
++			return 0;
++	} else if (iface->state != HAPD_IFACE_DISABLED) {
++		return 0;
++	}
++	for (i = 0; i < iface->num_bss; i++) {
++		struct hostapd_data *b = iface->bss[i];
++
++		if (!b || b->csa_in_progress)
++			return 0;
++#ifdef CONFIG_IEEE80211AX
++		if (b->cca_in_progress)
++			return 0;
++#endif
++		if (b->beacon_set_done && !b->user_disabled)
++			beaconing = 1;
++	}
++	return !iface->bss[0]->drv_priv || beaconing;
++}
++
++
++/* Check every radio before taking the first link down. A partial stop
++ * requires both driver methods so it can also be undone. */
++#ifdef CONFIG_MTK_IEEE80211BE
++static int ctrl_can_switch_bss(struct hostapd_data *hapd, int enable)
++{
++	struct hostapd_iface *iface = hapd->iface;
++	size_t i;
++
++	if (!ctrl_bss_ready(hapd))
++		return 0;
++	if (!iface->bss[0]->drv_priv)
++		return !enable || !hapd->conf->start_disabled;
++	if (enable) {
++		if (!hapd->user_disabled && hapd->beacon_set_done)
++			return 1;
++	} else {
++		if (hapd->user_disabled || !hapd->beacon_set_done)
++			return 1;
++		for (i = 0; i < iface->num_bss; i++) {
++			struct hostapd_data *b = iface->bss[i];
++
++			if (b != hapd && !b->user_disabled && b->beacon_set_done)
++				break;
++		}
++		if (i == iface->num_bss)
++			return 1;
++	}
++	return hapd->started && hapd->drv_priv && hapd->driver &&
++		hapd->driver->set_ap && hapd->driver->stop_ap;
++}
++#endif
++
++
++static int ctrl_set_bss(struct hostapd_data *hapd, int enable)
++{
++	struct hostapd_iface *iface = hapd->iface;
++	struct hostapd_data *tx;
++	int mbssid;
++	size_t i;
++
++	if (!ctrl_bss_ready(hapd))
++		return -1;
++	tx = iface->bss[0];
++	mbssid = ctrl_mbssid(iface);
++	if (mbssid && tx == hapd)
++		return ctrl_set_iface(iface, enable);
++	if (mbssid && (enable || hapd->beacon_set_done) &&
++	    (!tx->beacon_set_done || tx->user_disabled))
++		return -1;
++
++	if (!enable) {
++		if (hapd->user_disabled || !hapd->beacon_set_done) {
++			hapd->user_disabled = 1;
++			return 0;
++		}
++		for (i = 0; i < iface->num_bss; i++) {
++			struct hostapd_data *b = iface->bss[i];
++
++			if (b != hapd && !b->user_disabled && b->beacon_set_done)
++				break;
++		}
++		if (i == iface->num_bss) {
++			hapd->user_disabled = 1;
++			if (hostapd_disable_iface(iface) < 0) {
++				hapd->user_disabled = 0;
++				return -1;
++			}
++			return 0;
++		}
++		if (!hapd->driver || !hapd->driver->stop_ap || !hapd->drv_priv)
++			return -1;
++		hapd->user_disabled = 1;
++		if ((mbssid && ieee802_11_set_beacon_per_bss_only(tx) < 0) ||
++		    hostapd_drv_stop_ap(hapd)) {
++			hapd->user_disabled = 0;
++			if (mbssid)
++				ieee802_11_set_beacon_per_bss_only(tx);
++			return -1;
++		}
++		hapd->beacon_set_done = 0;
++		bss_load_update_deinit(hapd);
++		hostapd_bss_deinit_no_free(hapd);
++		return 0;
++	}
++
++	if (!tx->drv_priv) {
++		/* The last BSS stopped the interface. Preserve sibling intent. */
++		if (hapd->conf->start_disabled)
++			return -1;
++		hapd->user_disabled = 0;
++		if (hostapd_enable_iface(iface) == 0)
++			return 0;
++		if (tx->drv_priv)
++			hostapd_disable_iface(iface);
++		hapd->user_disabled = 1;
++		return -1;
++	}
++	if (!hapd->user_disabled && hapd->beacon_set_done)
++		return 0;
++	if (!hapd->started || !hapd->drv_priv || !hapd->driver ||
++	    !hapd->driver->set_ap || !hapd->driver->stop_ap)
++		return -1;
++	if (hapd->wpa_auth)
++		wpa_auth_reconfig_group_keys(hapd->wpa_auth);
++	else
++		hostapd_reconfig_encryption(hapd);
++	hapd->user_disabled = 0;
++	if (ieee802_11_set_beacon_per_bss_only(hapd) < 0 || !hapd->beacon_set_done ||
++	    (mbssid && ieee802_11_set_beacon_per_bss_only(tx) < 0) ||
++	    (hapd->conf->bss_load_update_period && bss_load_update_init(hapd))) {
++		hapd->user_disabled = 1;
++		bss_load_update_deinit(hapd);
++		if (hostapd_drv_stop_ap(hapd))
++			wpa_printf(MSG_ERROR, "BSS rollback failed on %s", hapd->conf->iface);
++		hapd->beacon_set_done = 0;
++		if (mbssid)
++			ieee802_11_set_beacon_per_bss_only(tx);
++		return -1;
++	}
++	hapd->disabled = 0;
++	return 0;
++}
++
++
++/* Do not walk live link lists while a callback can tear them down. */
++static int ctrl_iface_present(struct hapd_interfaces *all,
++			      struct hostapd_iface *iface)
++{
++	size_t i;
++
++	for (i = 0; i < all->count; i++)
++		if (all->iface[i] == iface)
++			return 1;
++	return 0;
++}
++
++
++static int ctrl_set_all(struct hapd_interfaces *all, int enable)
++{
++	struct hostapd_iface **list;
++	size_t i, n = all->count;
++	int ret = 0;
++
++	if (!n)
++		return 0;
++	list = os_calloc(n, sizeof(*list));
++	if (!list)
++		return -1;
++	os_memcpy(list, all->iface, n * sizeof(*list));
++	for (i = 0; i < n; i++) {
++		if (!ctrl_iface_present(all, list[i]) ||
++		    ctrl_set_iface(list[i], enable))
++			ret = -1;
++	}
++	os_free(list);
++	return ret;
++}
++
++
++#ifdef CONFIG_MTK_IEEE80211BE
++struct ctrl_mld_target {
++	struct hostapd_iface *iface;
++	struct hostapd_data *bss;
++	size_t index, count;
++	int active, disabled, changed, was_up;
++	u8 group_id, addr[ETH_ALEN];
++};
++
++
++static int ctrl_mld_present(struct hapd_interfaces *all,
++			    struct ctrl_mld_target *t)
++{
++	return ctrl_iface_present(all, t->iface) &&
++		t->iface->bss && t->iface->num_bss == t->count &&
++		t->iface->bss[0] && t->iface->bss[t->index] == t->bss &&
++		t->bss->iface == t->iface && t->bss->conf &&
++		t->group_id == t->bss->runtime_mld_group &&
++		!os_memcmp(t->addr, t->bss->runtime_mld_addr, ETH_ALEN);
++}
++
++
++static int ctrl_set_mld(struct hostapd_data *hapd, int enable)
++{
++	struct hapd_interfaces *all = hapd->iface->interfaces;
++	struct ctrl_mld_target *links, *t;
++	size_t i, j, n = 0;
++	int ret = -1;
++
++	if (!all || !all->count || !all->iface || is_zero_ether_addr(hapd->runtime_mld_addr))
++		return -1;
++	links = os_calloc(all->count, sizeof(*links));
++	if (!links)
++		return -1;
++
++	/* Disabled links may have been removed from the live MLD already.
++	 * There can be at most one link per radio in this AP MLD. */
++	for (i = 0; i < all->count; i++) {
++		struct hostapd_iface *f = all->iface[i];
++
++		if (!f || !f->bss)
++			continue;
++		for (j = 0; j < f->num_bss; j++) {
++			struct hostapd_data *b = f->bss[j];
++
++			if (!b || !b->conf ||
++			    b->runtime_mld_group != hapd->runtime_mld_group ||
++			    os_memcmp(b->runtime_mld_addr, hapd->runtime_mld_addr, ETH_ALEN))
++				continue;
++			if ((n && links[n - 1].iface == f) ||
++			    b->iface != f || !ctrl_can_switch_bss(b, enable) ||
++			    ctrl_mbssid(f))
++				goto out;
++			t = &links[n++];
++			t->iface = f;
++			t->bss = b;
++			t->index = j;
++			t->count = f->num_bss;
++			t->was_up = !!f->bss[0]->drv_priv;
++			t->active = b->beacon_set_done && !b->user_disabled;
++			t->disabled = b->user_disabled;
++			t->group_id = b->runtime_mld_group;
++			os_memcpy(t->addr, b->runtime_mld_addr, ETH_ALEN);
++		}
++	}
++	if (!n)
++		goto out;
++	for (i = 0; i < n; i++) {
++		t = &links[i];
++		if (!ctrl_mld_present(all, t) ||
++		    !ctrl_can_switch_bss(t->bss, enable))
++			goto undo;
++		if (t->active == enable && t->disabled == !enable)
++			continue;
++		if (ctrl_set_bss(t->bss, enable) < 0)
++			goto undo;
++		t->changed = 1;
++	}
++	ret = 0;
++	goto out;
++
++undo:
++	/* An accepted enable may still be waiting for ACS or CAC.
++	 * Abort that setup rather than trying to stop a partial BSS. */
++	for (;;) {
++		t = &links[i];
++		if (ctrl_mld_present(all, t)) {
++			int failed = 0;
++
++			if (t->changed && enable && !t->was_up &&
++			    t->iface->bss[0]->drv_priv)
++				failed = hostapd_disable_iface(t->iface);
++			else if (t->changed)
++				failed = ctrl_set_bss(t->bss, t->active);
++			if (failed)
++				wpa_printf(MSG_ERROR, "MLD rollback failed on link %zu", i);
++			else if (ctrl_mld_present(all, t))
++				t->bss->user_disabled = t->disabled;
++		}
++		if (!i)
++			break;
++		i--;
++	}
++out:
++	os_free(links);
++	return ret;
++}
++#endif
+ 
+ 
+ static int hostapd_ctrl_iface_enable(struct hostapd_iface *iface)
+ {
+-	if (hostapd_enable_iface(iface) < 0) {
++	if (ctrl_set_iface(iface, 1) < 0) {
+ 		wpa_printf(MSG_ERROR, "Enabling of interface failed");
+ 		return -1;
+@@ -1379,5 +1744,5 @@
+ static int hostapd_ctrl_iface_disable(struct hostapd_iface *iface)
+ {
+-	if (hostapd_disable_iface(iface) < 0) {
++	if (ctrl_set_iface(iface, 0) < 0) {
+ 		wpa_printf(MSG_ERROR, "Disabling of interface failed");
+ 		return -1;
+@@ -2586,4 +2951,12 @@
++
++	for (i = 0; i < iface->num_bss; i++)
++		if (iface->bss[i]->started && !iface->bss[i]->user_disabled)
++			break;
++	if (i == iface->num_bss)
++		return -1;
+ 
+ 	for (i = 0; i < iface->num_bss; i++) {
++		if (!iface->bss[i]->started || iface->bss[i]->user_disabled)
++			continue;
+ 
+ 		/* Save CHAN_SWITCH VHT, HE, and EHT config */
+@@ -3362,4 +3735,18 @@
+ 						   reply_size);
+-	} else if (os_strncmp(buf, "ENABLE", 6) == 0) {
++	} else if (os_strcmp(buf, "ENABLE_BSS") == 0) {
++		if (ctrl_set_bss(hapd, 1))
++			reply_len = -1;
++	} else if (os_strcmp(buf, "DISABLE_BSS") == 0) {
++		if (ctrl_set_bss(hapd, 0))
++			reply_len = -1;
++#ifdef CONFIG_MTK_IEEE80211BE
++	} else if (os_strcmp(buf, "ENABLE_MLD") == 0) {
++		if (ctrl_set_mld(hapd, 1))
++			reply_len = -1;
++	} else if (os_strcmp(buf, "DISABLE_MLD") == 0) {
++		if (ctrl_set_mld(hapd, 0))
++			reply_len = -1;
++#endif
++	} else if (os_strcmp(buf, "ENABLE") == 0) {
+ 		if (hostapd_ctrl_iface_enable(hapd->iface))
+ 			reply_len = -1;
+@@ -3371,4 +3758,4 @@
+ 			reply_len = -1;
+-	} else if (os_strncmp(buf, "DISABLE", 7) == 0) {
++	} else if (os_strcmp(buf, "DISABLE") == 0) {
+ 		if (hostapd_ctrl_iface_disable(hapd->iface))
+ 			reply_len = -1;
+@@ -4567,4 +4954,10 @@
+ 	} else if (os_strcmp(buf, "FLUSH") == 0) {
+ 		hostapd_ctrl_iface_flush(interfaces);
++	} else if (os_strcmp(buf, "ENABLE_ALL") == 0) {
++		if (ctrl_set_all(interfaces, 1))
++			reply_len = -1;
++	} else if (os_strcmp(buf, "DISABLE_ALL") == 0) {
++		if (ctrl_set_all(interfaces, 0))
++			reply_len = -1;
+ 	} else if (os_strncmp(buf, "ADD ", 4) == 0) {
+ 		if (hostapd_ctrl_iface_add(interfaces, buf + 4) < 0)

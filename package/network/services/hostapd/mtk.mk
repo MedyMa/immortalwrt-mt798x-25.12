@@ -3,7 +3,7 @@
 # Copyright (C) 2006-2021 OpenWrt.org
 
 PKG_NAME:=hostapd
-PKG_RELEASE:=12
+PKG_RELEASE:=13
 
 PKG_SOURCE_URL:=http://w1.fi/hostap.git
 PKG_SOURCE_PROTO:=git
