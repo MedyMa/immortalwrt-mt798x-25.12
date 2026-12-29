@@ -2366,7 +2366,9 @@ $(eval $(call KernelPackage,mtk-t7xx))
 define KernelPackage/mediatek_hnat
   SUBMENU:=$(NETWORK_DEVICES_MENU)
   TITLE:=Mediatek HNAT module
-  DEPENDS:=@TARGET_mediatek +kmod-nf-conntrack
+  DEPENDS:=@TARGET_mediatek +kmod-nf-conntrack +KERNEL_NF_HNAT_CT_SOURCES:tc-tiny \
+	+KERNEL_NF_HNAT_CT_SOURCES&&IPV6:kmod-nf-flow \
+	+KERNEL_NF_HNAT_CT_SOURCES&&IPV6:kmod-nft-offload
   KCONFIG:= \
 	CONFIG_BRIDGE_NETFILTER=y \
 	CONFIG_NETFILTER_FAMILY_BRIDGE=y \
@@ -2381,6 +2383,16 @@ endef
 define KernelPackage/mediatek_hnat/description
   Kernel modules for MediaTek HW NAT offloading
 endef
+
+ifeq ($(CONFIG_KERNEL_NF_HNAT_CT_SOURCES),y)
+define KernelPackage/mediatek_hnat/install
+	$(INSTALL_DIR) $(1)/usr/share/mtk-hnat
+	$(INSTALL_DATA) ./files/mtk-hnat-sw.nft $(1)/usr/share/mtk-hnat/
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/mtk-hnat-sw.init $(1)/etc/init.d/mtk-hnat-sw
+	$(INSTALL_BIN) ./files/mtk-hnat-sw $(1)/usr/share/mtk-hnat/supervise
+endef
+endif
 
 $(eval $(call KernelPackage,mediatek_hnat))
 

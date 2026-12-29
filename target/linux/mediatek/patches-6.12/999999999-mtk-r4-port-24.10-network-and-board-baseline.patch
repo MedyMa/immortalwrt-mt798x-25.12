@@ -26195,15 +26195,6 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  {
  	u32 val;
  
-@@ -226,7 +220,7 @@
- 	}
- }
- 
--static void mtk_ppe_cache_clear(struct mtk_ppe *ppe)
-+void mtk_ppe_cache_clear(struct mtk_ppe *ppe)
- {
- 	static const u32 mask = MTK_PPE_ALERT_TCP_FIN_RST_SYN |
- 				MTK_PPE_MD_TOAP_BYP_CRSN0 |
 @@ -307,34 +301,34 @@
  		enable * MTK_PPE_CACHE_CTL_EN);
  }
