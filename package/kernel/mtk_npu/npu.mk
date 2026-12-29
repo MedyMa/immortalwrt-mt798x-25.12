@@ -59,7 +59,6 @@ define KernelPackage/npu
 	@(TARGET_mediatek_filogic||TARGET_mediatek_filogic_a73||TARGET_mediatek_mt7988) \
 	+kmod-pce \
 	+kmod-ppp \
-	+MTK_NPU_HNAT||MTK_NPU_MCAST:kmod-mediatek_hnat \
 	+MTK_NPU_FLOW:kmod-nf-flow \
 	+@KERNEL_RELAY \
 	+@MTK_NPU \
@@ -69,6 +68,11 @@ define KernelPackage/npu
 	+MTK_NPU_L2TP_V2:kmod-pppol2tp \
 	+mtk-tops-accounting \
 	+MTK_NPU_PPTP:kmod-pptp
+  # The backend packages select HNAT. Record the dependency of npu.ko
+  # only after configuration so the parent never depends on its children.
+ifneq ($(filter y m,$(CONFIG_MTK_NPU_HNAT) $(CONFIG_MTK_NPU_MCAST)),)
+  DEPENDS+=+kmod-mediatek_hnat
+endif
 endef
 
 define KernelPackage/npu/description
