@@ -3,7 +3,7 @@
 # Invoked in PKG_BUILD_DIR. Do not modify the shared Go module cache.
 set -eu
 mkdir -p common/mtkeip
-cp "$(dirname "$1")"/stream_linux*.go common/mtkeip/
+cp "$(dirname "$1")"/stream_linux*.go "$(dirname "$1")"/openclash.go common/mtkeip/
 for spec in tls@v0.1.9 utls@v1.9.0-alpha.1; do
 	name=$(echo "$spec" | cut -d@ -f1)
 	version=$(echo "$spec" | cut -d@ -f2)

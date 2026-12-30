@@ -7,7 +7,7 @@
 @@ -77,0 +80,6 @@
 +func (t *Trojan) mtkEligible() bool {
 +	o := t.option
-+	return !o.SkipCertVerify && o.SNI != "" && o.DialerProxy == "" && !o.SSOpts.Enabled &&
++	return mtkeip.OpenClash() && !o.SkipCertVerify && o.SNI != "" && o.DialerProxy == "" && !o.SSOpts.Enabled &&
 +		t.echConfig == nil && t.shadowTLSConfig == nil && t.restlsConfig == nil && t.jlsConfig == nil && t.realityConfig == nil
 +}
 +
@@ -66,7 +66,7 @@
 +	"github.com/metacubex/mihomo/transport/vless/vision"
 @@ -300,0 +303,6 @@
 +		o := v.option
-+		if vc, ok := conn.(*vision.Conn); ok && err == nil && metadata.NetWork == C.TCP &&
++		if vc, ok := conn.(*vision.Conn); ok && err == nil && mtkeip.OpenClash() && metadata.NetWork == C.TCP &&
 +			o.Flow == vless.XRV && o.TLS && !o.SkipCertVerify && o.DialerProxy == "" && (o.Network == "" || o.Network == "tcp") &&
 +			v.encryption == nil && v.echConfig == nil && v.shadowTLSConfig == nil && v.restlsConfig == nil && v.jlsConfig == nil {
 +			vc.MTK = mtkeip.New(c, mtkeip.Vision)
