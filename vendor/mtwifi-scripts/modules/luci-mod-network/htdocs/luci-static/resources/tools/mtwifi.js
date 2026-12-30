@@ -183,18 +183,6 @@ function mlo_rpc(executable, action, payload) {
 	});
 }
 
-function mlo_wait_for_operation(id, attempts) {
-	return mlo_rpc('/usr/sbin/mtwifi-mlo-control', 'poll', { id: Number(id) }).then(function(result) {
-		if (!result.pending)
-			return result;
-		if (attempts <= 1)
-			throw { code: 'operation_pending' };
-		return new Promise(function(resolve) { setTimeout(resolve, 1000); }).then(function() {
-			return mlo_wait_for_operation(id, attempts - 1);
-		});
-	});
-}
-
 function mlo_has_pending_wireless_changes() {
 	var state = uci.state || {};
 	for (var key of [ 'changes', 'creates', 'deletes', 'reorder' ]) {
@@ -213,31 +201,11 @@ function mlo_clear(node) {
 		node.removeChild(node.firstChild);
 }
 
-var mlo_pending_action = null;
 function mlo_group_for_section(status, section_id) {
 	var groups = mlo_normalize_list(status && status.groups);
 	return groups.filter(function(group) {
 		return mlo_normalize_group(group).members.some(function(member) { return member.section == section_id; });
 	})[0] || null;
-}
-
-function mlo_pending_changes() {
-	var state = uci.state || {};
-	for (var key of [ 'changes', 'creates', 'deletes', 'reorder' ]) {
-		if (!state[key]) continue;
-		for (var config in state[key])
-			if (state[key][config] && Object.keys(state[key][config]).length)
-				return true;
-	}
-	return false;
-}
-
-function mlo_pending_wireless_changes() {
-	var state = uci.state || {};
-	for (var key of [ 'changes', 'creates', 'deletes', 'reorder' ])
-		if (state[key] && state[key].wireless && Object.keys(state[key].wireless).length)
-			return true;
-	return false;
 }
 
 function mlo_same_payload(a, b) {
@@ -253,26 +221,230 @@ function mlo_request_fingerprint(payload) {
 	});
 }
 
-function mlo_stage_action(state, section_id, value) {
-	var enabled = String(value) == '1';
-	if (state.group) {
-		if (!enabled) {
-			mlo_pending_action = { owner: section_id, action: 'close', payload: { id: Number(state.group.id) } };
-		}
-		else if (state.operation == 'edit' && state.payload) {
-			mlo_pending_action = { owner: section_id, action: 'edit', payload: state.payload };
-		}
-		else if (mlo_pending_action && mlo_pending_action.owner == section_id && mlo_pending_action.action == 'close') {
-			mlo_pending_action = null;
+// The status helper reads committed UCI. Reopening the modal before
+// Apply must show this session's members, not the previous radio names.
+function mlo_session_status(state, status) {
+	const links = status.inventory.filter(item =>
+		uci.get('wireless', item.section, 'mtk_mlo_origin') &&
+		uci.get('wireless', item.section, 'mldgroup') === '1');
+	const saved = status.groups[0];
+	state.pending = false;
+	if (!links.length) {
+		if (saved && saved.state === 'saved' && saved.members.every(m =>
+		    uci.get('wireless', m.section) && !+uci.get('wireless', m.section, 'mldgroup') &&
+		    !+uci.get('wireless', m.section, 'mlo'))) {
+			state.pending = true;
+			status.groups = [];
 		}
 		return;
 	}
+	if (saved && saved.members.length === links.length && saved.members.every(m =>
+	    links.some(item => item.section === m.section && m.ssid === uci.get('wireless', m.section, 'ssid'))))
+		return;
+	state.pending = true;
+	if (links.length < 2 || links.length > 3) return;
+	const members = links.map(item => ({
+		section: item.section, device: item.device, band: item.band,
+		ssid: uci.get('wireless', item.section, 'ssid')
+	}));
+	if (members.every(m => m.ssid && m.ssid === members[0].ssid))
+		status.groups = [{ id: 1, state: 'saved', runtime: 'unverified', members }];
+}
 
-	if (enabled && state.operation == 'create' && state.payload) {
-		mlo_pending_action = { owner: section_id, action: 'create', payload: state.payload };
+// Run after all ordinary form fields have parsed, before LuCI saves its
+// session delta. In particular, the ESSID field must not overwrite one link.
+function mlo_bind_save(section, state, section_id) {
+	const map = section.map, save = map.save;
+	// LuCI hides a dismissed modal without immediately detaching its nodes.
+	const open = () => map.root.isConnected && document.body.classList.contains('modal-overlay-active');
+	map.save = function(cb, silent) {
+		if (state.saving) return Promise.reject(new Error(mlo_error_text('conflict')));
+		state.request = null;
+		const writes = [], retained = [];
+		// These values already belong to this LuCI session. Never include a
+		// key in a preview, RPC request, error or persistent restore point.
+		const stage = (id, key, value) => {
+			if (!uci.get('wireless', id, '.type')) throw new Error(mlo_error_text('conflict'));
+			writes.push({ id, key, value });
+		};
+		const checked = state.checkbox && state.checkbox.checked;
+		const cleanup = state.legacy_cleanup_staged;
+		const ssid = section.children.find(field => field.option === 'ssid');
+		// parse() may write the ordinary password before the asynchronous
+		// MLO preview reads cfgvalue. Never mix either operation with a rekey.
+		const securityChanged = () => ['_wpa_key', 'encryption'].some(name => {
+			const field = section.children.find(f => f.option === name);
+			if (!field || !field.isActive(section_id)) return false;
+			const now = field.formvalue(section_id), was = field.cfgvalue(section_id);
+			return now != null && String(now) !== String(was == null ? field.default || '' : was);
+		});
+		if ((state.group || checked) && securityChanged()) {
+			mlo_show_save_error({ code: 'conflict' });
+			return Promise.reject(new Error(mlo_error_text('conflict')));
+		}
+		// Never let the ordinary ESSID field split an existing group or
+		// leave a single changed SSID behind when a preview is rejected.
+		if (ssid && (state.group || checked) && ssid.isActive(section_id) &&
+		    ssid.formvalue(section_id) !== uci.get('wireless', section_id, 'ssid')) {
+			mlo_show_save_error({ code: 'conflict' });
+			return Promise.reject(new Error(mlo_error_text('conflict')));
+		}
+		const group = state.group, editing = state.editing;
+		const needsRequest = !cleanup && !state.pending && !state.external && state.checkbox &&
+			(checked ? !group || editing : !!group);
+		const matches = ({ id, key, value }) => {
+			const actual = uci.get('wireless', id, key);
+			return !!uci.get('wireless', id, '.type') && (value == null ? actual == null : actual === value);
+		};
+		const intact = () => writes.every(matches) && retained.every(matches);
+		const prepare = async function() {
+			if (cb) await cb.apply(this, arguments);
+			const request = state.request;
+			if (!open() || cleanup !== state.legacy_cleanup_staged ||
+			    checked !== (state.checkbox && state.checkbox.checked) ||
+			    group !== state.group || editing !== state.editing || (needsRequest && !request))
+				throw new Error(mlo_error_text('conflict'));
+			if (cleanup) {
+				const members = mlo_legacy_removal_members(state);
+				for (const item of members) stage(item.section, 'mlo', '0');
+			}
+			if (!request) return;
+			const keys = ['ssid', 'mldgroup', 'mlo'];
+			try {
+				const result = await mlo_rpc('/usr/sbin/mtwifi-mlo-control', request.action,
+					Object.assign({}, request.payload, { stage: true }));
+				if (!open() || state.checkbox.checked !== checked ||
+				    group !== state.group || editing !== state.editing ||
+				    (request.action !== 'close' && request.payload !== state.payload))
+					throw { code: 'conflict' };
+				const rows = result.writes;
+				if (!Array.isArray(rows) || rows.length < 2 || rows.length > 3 ||
+				    !rows.some(row => row.section === section_id)) mlo_invalid_response();
+				const members = request.action === 'close'
+					? state.group.members.map(member => member.section) : request.payload.members;
+				if (rows.length !== members.length) mlo_invalid_response();
+				const seen = new Set();
+				for (const row of rows) {
+					const id = row.section;
+					if (typeof id !== 'string' || seen.has(id) || !members.includes(id) ||
+					    !uci.get('wireless', id, '.type') || !row.before || !row.after) mlo_invalid_response();
+					if (request.action === 'close' ? row.origin != null :
+					    typeof row.origin !== 'string' || !row.origin) mlo_invalid_response();
+					const password = uci.get('wireless', id, 'key');
+					const base = uci.state.values.wireless && uci.state.values.wireless[id];
+					if (!base || (password ?? null) !== (base.key ?? null))
+						throw { code: 'pending_changes' };
+					if (request.action !== 'close' && /^sae(?:\+|$)/.test(uci.get('wireless', id, 'encryption')) &&
+					    password !== uci.get('wireless', section_id, 'key')) throw { code: 'password_mismatch' };
+					retained.push({ id, key: 'key', value: password });
+					const saved = uci.get('wireless', id, 'mtk_mlo_origin');
+					const origin = row.origin && JSON.parse(row.origin);
+					if (saved && request.action !== 'create') {
+						const original = JSON.parse(saved);
+						if (!original || !original.member || original.member.section !== id ||
+						    original.member.device !== uci.get('wireless', id, 'device') ||
+						    !original.original || original.count !== rows.length) mlo_invalid_response();
+						const target = row.origin ? origin && origin.original : row.after;
+						for (const key of keys) {
+							const old = original.original[key], next = target && target[key];
+							if (!old || !next || old.present !== next.present ||
+							    (old.present && old.value !== next.value)) throw { code: 'conflict' };
+						}
+					}
+					if (row.origin) {
+						if (!origin || !origin.member || !origin.original || origin.count !== rows.length ||
+						    origin.ssid !== request.payload.ssid || origin.member.section !== id ||
+						    origin.member.device !== uci.get('wireless', id, 'device')) mlo_invalid_response();
+					}
+					seen.add(id);
+					for (const key of keys) {
+						const before = row.before[key], after = row.after[key];
+						if (!before || typeof before.present !== 'boolean' ||
+						    !after || typeof after.present !== 'boolean' ||
+						    (after.present && typeof after.value !== 'string')) mlo_invalid_response();
+						if (request.action !== 'close' && (!after.present ||
+						    after.value !== (key === 'ssid' ? request.payload.ssid : '1')))
+							mlo_invalid_response();
+						const value = uci.get('wireless', id, key);
+						if (before.present ? value !== before.value : value != null)
+							throw { code: 'pending_changes' };
+					}
+				}
+				for (const row of rows) {
+					for (const key of keys) {
+						const field = row.after[key];
+						stage(row.section, key, field.present ? field.value : null);
+					}
+					stage(row.section, 'mtk_mlo_origin', row.origin || null);
+				}
+			}
+			catch (error) {
+				if (open()) mlo_show_save_error(error, request.payload.members);
+				throw new Error(mlo_error_text(error.code));
+			}
+		};
+
+		// A failed rpcd batch may leave just some fields in the session.
+		// Discard only our unsent client-side edits, never another form's changes.
+		const undo = [];
+		state.saving = true;
+		return save.call(this, async function() {
+			await prepare.apply(this, arguments);
+			if (!open()) throw new Error(mlo_error_text('conflict'));
+			const base = uci.state.values.wireless;
+			for (const write of writes) {
+				const { id, key, value } = write;
+				if (!base || !base[id]) throw new Error(mlo_error_text('conflict'));
+				const prior = uci.get('wireless', id, key);
+				if (matches(write)) continue;
+				const changed = uci.state.changes.wireless;
+				const deleted = uci.state.deletes.wireless;
+				const dirty = (changed && changed[id] && changed[id][key] != null) ||
+					(deleted && deleted[id] && deleted[id][key]);
+				undo.push(() => {
+					if (uci.state.values.wireless !== base || !matches(write)) return;
+					if (dirty) {
+						uci.set('wireless', id, key, prior);
+						return;
+					}
+					const tree = value == null ? uci.state.deletes : uci.state.changes;
+					const row = tree.wireless && tree.wireless[id];
+					if (!row || row === true) return;
+					delete row[key];
+					if (!Object.keys(row).length) delete tree.wireless[id];
+				});
+				if (value == null) uci.unset('wireless', id, key);
+				else uci.set('wireless', id, key, value);
+			}
+			if (!intact()) throw new Error(mlo_error_text('conflict'));
+		}, silent).then(async result => {
+			if (writes.length) {
+				await ui.changes.init();
+				if (!intact()) {
+					if (open()) mlo_show_save_error({ code: 'pending_changes' });
+					throw new Error(mlo_error_text('pending_changes'));
+				}
+			}
+			// A late completion must not close a newly opened editor.
+			if (!open()) throw new Error(mlo_error_text('conflict'));
+			return result;
+		}, async error => {
+			if (undo.length) {
+				for (const restore of undo.reverse()) restore();
+				await ui.changes.init();
+			}
+			throw error;
+		}).finally(() => { state.saving = false; });
+	};
+}
+
+function mlo_stage_action(state, value) {
+	if (state.pending || value == null) return;
+	if (String(value) === '0') {
+		if (state.group) state.request = { action: 'close', payload: { id: Number(state.group.id) } };
 	}
-	else if (mlo_pending_action && mlo_pending_action.owner == section_id) {
-		mlo_pending_action = null;
+	else if (state.payload && (state.operation === 'create' || state.operation === 'edit')) {
+		state.request = { action: state.operation, payload: state.payload };
 	}
 }
 
@@ -378,7 +550,7 @@ function mlo_render_group_editor(state, section_id, group) {
 	var invalidate = function() {
 		preview_generation++;
 		active_preview_key = null;
-		if (mlo_pending_action && mlo_pending_action.owner == section_id) mlo_pending_action = null;
+
 		state.operation = null;
 		state.payload = null;
 		state.preview = null;
@@ -418,6 +590,9 @@ function mlo_render_group_editor(state, section_id, group) {
 		var generation = ++preview_generation;
 		active_preview_key = fingerprint;
 		preview_button.disabled = true;
+		state.operation = state.payload = state.preview = null;
+		state.editor.previewed = false;
+		state.refreshValidation();
 		mlo_rpc('/usr/sbin/mtwifi-mlo-status', 'preview', JSON.parse(JSON.stringify(payload))).then(function(result) {
 			if (generation != preview_generation || active_preview_key != fingerprint) return;
 			if (mlo_request_fingerprint(current_request()) != fingerprint) { invalidate(); return; }
@@ -441,8 +616,7 @@ function mlo_render_group_editor(state, section_id, group) {
 			state.editor.previewed = true;
 			if (state.refreshValidation)
 				state.refreshValidation();
-			if (mlo_pending_action && mlo_pending_action.owner == section_id)
-				mlo_pending_action = null;
+
 			preview_button.style.display = 'none';
 			state.refreshRows();
 		}).catch(function(error) {
@@ -482,6 +656,7 @@ function mlo_render_group_status(state, section_id) {
 		state.checkbox.checked = false;
 		state.checkbox.dispatchEvent(new Event('change', { bubbles: true }));
 	} }, _('Close and restore'));
+	manage.disabled = close.disabled = state.pending;
 	var actions = [];
 	if (state.can_create)
 		actions.push(manage);
@@ -531,7 +706,7 @@ function mlo_legacy_members(status) {
 
 function mlo_legacy_removal_members(state) {
 	var members = mlo_legacy_members(state.status);
-	if (!members.length || mlo_pending_action ||
+	if (!members.length || state.request ||
 		mlo_normalize_list(state.status && state.status.groups).length)
 		throw new Error('legacy_conflict');
 	/* Validate the entire set before staging anything. */
@@ -569,6 +744,8 @@ function add_mlo_interface_option(section, section_id, radioNet) {
 		can_create: radioNet.getMode() == 'ap' && uci.get('wireless', section_id, 'wds') != '1' &&
 			uci.get('wireless', section_id, 'mwds') != '1' && /^EHT/.test(htmode) };
 	var option = section.taboption('general', form.Flag, '_mlo_enabled', _('Enable MLO'), _('MLO is off by default. Choose radios to create a group; security and passwords are not changed.'));
+	mlo_bind_save(section, state, section_id);
+	option.forcewrite = true;
 	option.optional = false;
 	option.rmempty = false;
 	state.refreshRows = function() {
@@ -606,35 +783,27 @@ function add_mlo_interface_option(section, section_id, radioNet) {
 	option.depends('mode', 'ap');
 	option.load = function(id) {
 		return mlo_rpc('/usr/sbin/mtwifi-mlo-status', 'status', {}).then(function(status) {
+			mlo_session_status(state, status);
 			state.status = status;
 			state.group = mlo_group_for_section(status, id);
-			if (mlo_pending_action && mlo_pending_action.owner == id) {
-				state.operation = mlo_pending_action.action;
-				state.payload = mlo_pending_action.payload;
-				state.preview = mlo_pending_action.payload;
-			}
-			return (state.group && !(mlo_pending_action && mlo_pending_action.owner == id && mlo_pending_action.action == 'close')) ||
-				(mlo_pending_action && mlo_pending_action.owner == id && mlo_pending_action.action != 'close') ? '1' : '0';
+			return state.group ? '1' : '0';
 		});
 	};
 	option.cfgvalue = function(id) {
-		if (mlo_pending_action && mlo_pending_action.owner == id)
-			return mlo_pending_action.action == 'close' ? '0' : '1';
 		return state.group ? '1' : '0';
 	};
 	option.validate = function(id, value) {
 		value = option.formvalue(id);
-		if (mlo_pending_action && mlo_pending_action.owner != id)
-			return _('Finish the other MLO change before starting another one.');
 		if (!state.group && String(value) == '1' &&
 		    (state.operation != 'create' || !state.payload || !state.preview || !mlo_same_payload(state.payload, state.preview)))
 			return _('Review the MLO changes before saving this interface.');
-		if (state.group && String(value) == '1' && state.operation == 'edit' && !state.payload)
+		if (state.group && state.editing && String(value) == '1' &&
+		    (state.operation !== 'edit' || !mlo_same_payload(state.payload, state.preview)))
 			return _('Review the MLO changes before saving this interface.');
 		return true;
 	};
 	option.write = function(id, value) {
-		mlo_stage_action(state, id, value);
+		mlo_stage_action(state, value);
 	};
 	option.remove = function() {};
 	option.renderWidget = function(id, option_index, cfgvalue) {
@@ -643,7 +812,7 @@ function add_mlo_interface_option(section, section_id, radioNet) {
 		state.checkbox = checkbox;
 		var caps = state.status && state.status.capabilities;
 		var at_capacity = !state.group && caps && state.status.groups && state.status.groups.length >= caps.max_groups;
-		checkbox.disabled = (!state.can_create && !state.group) || !!at_capacity ||
+		checkbox.disabled = state.pending || (!state.can_create && !state.group) || !!at_capacity ||
 			mlo_legacy_members(state.status).length > 0 || state.legacy_cleanup_staged;
 		checkbox.addEventListener('change', state.refreshRows);
 		var control = E('div', { 'class': 'mlo-inline-control' }, widget);
@@ -651,7 +820,7 @@ function add_mlo_interface_option(section, section_id, radioNet) {
 		return control;
 	};
 
-	var legacy_row = mlo_add_display_option(section, state, section_id, '_mlo_legacy', _('Legacy MLO settings'), function() {
+	mlo_add_display_option(section, state, section_id, '_mlo_legacy', _('Legacy MLO settings'), function() {
 		var note = E('p', { 'class': 'cbi-value-description' },
 			_('Legacy MLO flags occupy these radios. Turn off the old group before choosing radios.'));
 		var button = E('button', { 'type': 'button', 'class': 'cbi-button cbi-button-action',
@@ -669,19 +838,6 @@ function add_mlo_interface_option(section, section_id, radioNet) {
 		return E('div', {}, [ note, button, E('p', { 'class': 'cbi-value-description' },
 			_('Only legacy MLO flags are cleared. Wireless names, passwords and network bindings are preserved.')) ]);
 	});
-	legacy_row.parse = function() {
-		if (state.legacy_cleanup_staged) {
-			try {
-				mlo_legacy_removal_members(state).forEach(function(item) {
-					uci.set('wireless', item.section, 'mlo', '0');
-				});
-				state.legacy_cleanup_staged = false;
-			} catch (error) {
-				throw new Error(_('Wireless settings changed. Reload this page before clearing legacy MLO flags.'));
-			}
-		}
-		return Promise.resolve();
-	};
 	mlo_add_display_option(section, state, section_id, '_mlo_members', _('Select radios'), function() { return state.getEditor().members; });
 	mlo_add_display_option(section, state, section_id, '_mlo_ssid', _('Wireless name'), function() { return state.getEditor().ssid; });
 	mlo_add_display_option(section, state, section_id, '_mlo_password', _('Password'), function() { return state.getEditor().password; });
@@ -915,27 +1071,7 @@ function addIfaceOptions(section, id, radioNet) {
 	}
 }
 
-function handleSaveApply(view, ev, mode, fallback) {
-	if (!mlo_pending_action) return fallback();
-	if (mode != '0' || mlo_pending_changes()) {
-		mlo_pending_action = null;
-		ui.addNotification(null, E('p', _('Apply other wireless changes first, then reopen the interface to manage MLO.')));
-		return fallback();
-	}
-	const pending = mlo_pending_action;
-	ui.showModal(_('Applying MLO changes'), E('p', { 'class': 'spinning' }, _('Please wait…')));
-	return mlo_rpc('/usr/sbin/mtwifi-mlo-control', pending.action, pending.payload).then(result =>
-		result.pending ? mlo_wait_for_operation(result.id || pending.payload.id, 360) : result
-	).then(result => {
-		mlo_pending_action = null;
-		if (result.state == 'rolled_back')
-			ui.addNotification(null, E('p', _('MLO could not be applied; the previous wireless settings were restored.')));
-		window.location.reload();
-	}).catch(error => { mlo_pending_action = null; mlo_show_save_error(error); });
-}
-
 return baseclass.extend({
-	addDeviceOptions, addIfaceOptions, handleSaveApply,
-	loadCapabilities, supportsApVlan, hasVlanSettings, validateVlan,
-	cancel: function() { mlo_pending_action = null; }
+	addDeviceOptions, addIfaceOptions,
+	loadCapabilities, supportsApVlan, hasVlanSettings, validateVlan
 });

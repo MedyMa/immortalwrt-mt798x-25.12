@@ -223,7 +223,9 @@ return baseclass.extend({
 				}
 			}
 
-			return Promise.all(tasks).then(() => {
+			return Promise.all(tasks).then(async () => {
+				if (stationHints.supplement)
+					await stationHints.supplement(data[7], radios_networks_hints);
 				return data;
 			});
 		}, this));
@@ -231,7 +233,7 @@ return baseclass.extend({
 
 	render(data) {
 		const radios = data[0];
-		const networks = data[1];
+		const networks = stationHints.visible ? data[1].filter(net => stationHints.visible(net)) : data[1];
 		const hosthints = data[2];
 		const hasReadPermission = data[3];
 		const hasWritePermission = data[4];

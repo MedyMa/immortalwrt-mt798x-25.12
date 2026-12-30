@@ -1164,12 +1164,6 @@ return view.extend({
 			return E('td', { 'class': 'td middle cbi-section-actions' }, E('div', btns));
 		};
 
-		const cancelModal = s.handleModalCancel;
-		s.handleModalCancel = function(map, ev, isSaving) {
-			if (!isSaving) mtwifi.cancel();
-			return cancelModal.call(this, map, ev, isSaving);
-		};
-
 		s.addModalOptions = function(s) {
 			return network.getWifiNetwork(s.section).then(function(radioNet) {
 				const hwtype = uci.get('wireless', radioNet.getWifiDeviceName(), 'type');
@@ -2924,7 +2918,9 @@ return view.extend({
 
 						hosts_radios_wifis[2].forEach(hrw => tasks.push(hrw.getAssocList()) );
 
-						return Promise.all(tasks).then(function(data) {
+						return Promise.all(tasks).then(async function(data) {
+							if (stationHints.supplement)
+								await stationHints.supplement(hosts_radios_wifis[0][1], hosts_radios_wifis[2], data);
 							hosts_radios_wifis[3] = [];
 
 							for (let i = 0; i < data.length; i++) {
@@ -2962,10 +2958,6 @@ return view.extend({
 				table
 			]) ]);
 		}, this, m));
-	},
-
-	handleSaveApply: function(ev, mode) {
-		return mtwifi.handleSaveApply(this, ev, mode, () => this.super('handleSaveApply', [ev, mode]));
 	},
 
 	handleReset: null

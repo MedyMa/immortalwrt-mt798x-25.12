@@ -64,7 +64,8 @@ function validate_mlo(data, previous) {
 		if (!match(enc, /^(sae|owe)(\+|$)/) ||
 		    (iface.ieee80211w != null && +iface.ieee80211w != 2))
 			die('MLO_REQUIRES_WPA3_AND_PMF');
-		let signature = [];
+		/* Never merge local and controller-owned links, even for equal SSIDs. */
+		let signature = [ iface.be14_ucg_mlo ?? '' ];
 		let encryption = split(enc, '+');
 		let cipher = encryption[1] ?? (encryption[0] == 'sae' &&
 			(iface.gcmp256 == null || iface.gcmp256 === true || +iface.gcmp256 == 1)
