@@ -28,13 +28,14 @@ return baseclass.extend({
 			callLuciDHCPLeases(),
 			network.getHostHints(),
 			L.hasSystemFeature('ufpd') ? callUfpList() : null,
-			L.resolveDefault(uci.load('dhcp'))
+			L.resolveDefault(uci.load('dhcp')),
+			L.resolveDefault(L.require('tools.stationhints').then(helper => helper.leaseNames?.()), null)
 		]);
 	},
 
-	render([dhcp_leases, host_hints, ufp_list]) {
+	render([dhcp_leases, host_hints, ufp_list, , stationNames]) {
 		if (L.hasSystemFeature('dnsmasq') || L.hasSystemFeature('odhcpd'))
-			return this.renderLeases(dhcp_leases, host_hints, ufp_list);
+			return this.renderLeases(dhcp_leases, host_hints, ufp_list, stationNames);
 
 		return null;
 	},
@@ -81,7 +82,7 @@ return baseclass.extend({
 			.then(L.bind(L.ui.changes.displayChanges, L.ui.changes));
 	},
 
-	renderLeases(dhcp_leases, host_hints, macaddr) {
+	renderLeases(dhcp_leases, host_hints, macaddr, stationNames) {
 		const leases = Array.isArray(dhcp_leases.dhcp_leases) ? dhcp_leases.dhcp_leases : [];
 		const leases6 = Array.isArray(dhcp_leases.dhcp6_leases) ? dhcp_leases.dhcp6_leases : [];
 		if (leases.length == 0 && leases6.length == 0)
@@ -130,15 +131,19 @@ return baseclass.extend({
 			else
 				exp = '%t'.format(lease.expires);
 
-			const hint = lease.macaddr ? machints.filter(function(h) { return h[0] == lease.macaddr })[0] : null;
-			let host = null;
+			let host = lease.hostname;
+			if (host && !/^[?*-]$/.test(host)) {
+				const hint = lease.macaddr && machints.find(h => h[0] === lease.macaddr);
+				if (hint && host !== hint[1])
+					host = '%s (%s)'.format(host, hint[1]);
+			} else {
+				const addr = (lease.macaddr || '').toUpperCase();
+				const name = addr && host_hints.getHostnameByMACAddr(addr);
+				host = name && !/^[?*-]$/.test(name) && name.toUpperCase() !== addr && name !== lease.ipaddr
+					? name : stationNames?.get(addr + '/' + lease.ipaddr);
+			}
 
-			if (hint && lease.hostname && lease.hostname != hint[1])
-				host = '%s (%s)'.format(lease.hostname, hint[1]);
-			else if (lease.hostname)
-				host = lease.hostname;
-
-			if (macaddr)
+			if (macaddr && lease.macaddr)
 				vendor = macaddr[lease.macaddr.toLowerCase()]?.vendor ?? null;
 
 			const columns = [
