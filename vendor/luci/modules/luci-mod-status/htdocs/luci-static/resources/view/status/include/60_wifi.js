@@ -274,6 +274,7 @@ return baseclass.extend({
 
 			for (let k = 0; k < networks[i].assoclist.length; k++) {
 				const bss = networks[i].assoclist[k];
+				if (stationHints.hidden && stationHints.hidden(data[7], networks[i], bss.mac)) continue;
 				const hint = stationHints.render(hosthints, data[7], bss.mac, networks[i]);
 
 				let icon;
