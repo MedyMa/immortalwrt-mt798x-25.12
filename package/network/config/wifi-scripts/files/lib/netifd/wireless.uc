@@ -220,7 +220,7 @@ function config_init(uci)
 
 	for (let name, data in sections.iface) {
 		let dev_names = parse_array(data.device);
-		let mlo_vif = parse_bool(data.mlo);
+		let mlo_vif = parse_bool(data.mlo) && !(length(dev_names) == 1 && sections.device[dev_names[0]]?.type == "mtwifi");
 		let radios = map(dev_names, (v) => radio_idx[v]);
 		radios = filter(radios, (v) => v != null);
 		let radio_config = map(dev_names, (v) => devices[v]?.config);
@@ -368,7 +368,7 @@ function config_init(uci)
 						if (!config)
 							continue;
 
-						let mlo_vif = parse_bool(config.mlo);
+						let mlo_vif = parse_bool(config.mlo) && !(length(devs) == 1 && (sections.device[devs[0]]?.type ?? devices[devs[0]]?.config.type) == "mtwifi");
 						let radios = map(devs, (v) => radio_idx[v]);
 						radios = filter(radios, (v) => v != null);
 						let radio_config = map(devs, (v) => devices[v]?.config);
