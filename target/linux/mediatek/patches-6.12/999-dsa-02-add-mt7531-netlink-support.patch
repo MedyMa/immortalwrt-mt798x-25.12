@@ -190,7 +190,7 @@ index 1e9d01e..fd740d0 100644
  extern const struct mt753x_info mt753x_table[];
 --- /dev/null
 +++ b/drivers/net/dsa/mt7530_nl.c
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,313 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Copyright (c) 2018 MediaTek Inc.
@@ -496,12 +496,14 @@ index 1e9d01e..fd740d0 100644
 +
 +	return 0;
 +}
++EXPORT_SYMBOL_GPL(mt7530_nl_init);
 +
 +void mt7530_nl_exit()
 +{
 +	sw_priv = NULL;
 +	genl_unregister_family(&mt7530_nl_family);
 +}
++EXPORT_SYMBOL_GPL(mt7530_nl_exit);
 --- /dev/null
 +++ b/drivers/net/dsa/mt7530_nl.h
 @@ -0,0 +1,49 @@
