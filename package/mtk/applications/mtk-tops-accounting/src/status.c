@@ -316,10 +316,36 @@ static bool cores_valid(const unsigned int cores[5])
 	return true;
 }
 
+/* A failed refresh must not cause every waiting display caller to issue
+ * the same failing mailbox request. Do not use this for admission. */
+#define NPU_FAILURE_TTL 250U
+static const char *const usage_failure[] = {
+	"read_failed", "missing", "oversized", "invalid"
+};
+
+static const char *cached_usage(int dir, const struct stat *provider,
+			       unsigned int cores[5], bool *hit)
+{
+	unsigned int failure;
+	*hit = true;
+	if (cache_read(dir, "usage", cores, 5 * sizeof(*cores), NPU_DISPLAY_TTL, provider) ==
+	    5 * sizeof(*cores) && cores_valid(cores))
+		return NULL;
+	if (cache_read(dir, "usage.failure", &failure, sizeof(failure),
+		       NPU_FAILURE_TTL, provider) == sizeof(failure) &&
+	    failure < LEN(usage_failure))
+		return usage_failure[failure];
+	*hit = false;
+	return "read_failed";
+}
+
 static const char *display_sample(unsigned int cores[5])
 {
-	/* A cached sample is not valid once the provider has disappeared. */
-	if (read_node(NPU "telemetry-capabilities", 128, false) ||
+	struct stat provider, after;
+	/* Bind to the capability node: it is removed with the NPU procfs
+	 * provider. Revalidate it after reading or waiting for the cache. */
+	if (stat(NPU "telemetry-capabilities", &provider) ||
+	    read_node(NPU "telemetry-capabilities", 128, false) ||
 	    strcmp(buf, "schema=1 mailbox_bounded=1 utilization_cores=5") ||
 	    (access(NPU "cpu-utilization-milli", R_OK) &&
 	     access(NPU "cpu-utilization", R_OK)))
@@ -327,25 +353,38 @@ static const char *display_sample(unsigned int cores[5])
 	int dir = cache_dir();
 	if (dir < 0)
 		return "read_failed";
-	const char *error = NULL;
-	if (cache_read(dir, "usage", cores, 5 * sizeof(*cores), NPU_DISPLAY_TTL) ==
-	    5 * sizeof(*cores) && cores_valid(cores))
+	bool hit;
+	const char *error = cached_usage(dir, &provider, cores, &hit);
+	if (hit)
 		goto done;
 	int lock = cache_lock(dir, "usage.lock");
-	if (cache_read(dir, "usage", cores, 5 * sizeof(*cores), NPU_DISPLAY_TTL) !=
-	    5 * sizeof(*cores) || !cores_valid(cores)) {
-		error = "read_failed";
-		if (lock >= 0) {
-			uint64_t tick = boot_ms();
-			error = sample_cores(cores);
-			if (!error)
-				cache_write(dir, "usage", cores, 5 * sizeof(*cores), tick);
+	error = cached_usage(dir, &provider, cores, &hit);
+	if (!hit && lock >= 0) {
+		uint64_t tick = boot_ms();
+		error = sample_cores(cores);
+		if (!stat(NPU "telemetry-capabilities", &after) &&
+		    provider_same(&provider, &after)) {
+			if (!error) {
+				unlinkat(dir, "usage.failure", 0);
+				cache_write(dir, "usage", cores, 5 * sizeof(*cores), tick, &provider);
+			} else {
+				unsigned int failure = 0;
+				for (size_t i = 0; i < LEN(usage_failure); i++)
+					if (!strcmp(error, usage_failure[i]))
+						failure = i;
+				/* Cooldown starts at failure, not at sample start. */
+				cache_write(dir, "usage.failure", &failure, sizeof(failure),
+					    boot_ms(), &provider);
+			}
 		}
 	}
 	if (lock >= 0)
 		close(lock);
 done:
 	close(dir);
+	if (!error && (stat(NPU "telemetry-capabilities", &after) ||
+		       !provider_same(&provider, &after)))
+		error = "read_failed";
 	return error;
 }
 
@@ -1076,29 +1115,35 @@ static size_t fresh_ppe(bool *complete)
 
 static int print_ppe(void)
 {
-	if (access(HNAT "hnat_stats", R_OK))
+	struct stat provider, after;
+	if (stat(HNAT "hnat_stats", &provider))
 		return 1;
 	int dir = cache_dir();
 	if (dir < 0)
 		return 1;
 	bool complete;
-	size_t n = cache_read(dir, "ppe", buf, CACHE_MAX, PPE_DISPLAY_TTL);
-	if (!ppe_text_valid(buf, n, &complete) || !complete) {
+	size_t n = cache_read(dir, "ppe", buf, CACHE_MAX, PPE_DISPLAY_TTL, &provider);
+	if (!ppe_text_valid(buf, n, &complete)) {
 		int lock = cache_lock(dir, "ppe.lock");
-		n = cache_read(dir, "ppe", buf, CACHE_MAX, PPE_DISPLAY_TTL);
-		if (!ppe_text_valid(buf, n, &complete) || !complete) {
+		n = cache_read(dir, "ppe", buf, CACHE_MAX, PPE_DISPLAY_TTL, &provider);
+		if (!ppe_text_valid(buf, n, &complete)) {
 			n = 0;
 			if (lock >= 0) {
 				uint64_t tick = boot_ms();
 				n = fresh_ppe(&complete);
-				if (n && complete)
-					cache_write(dir, "ppe", buf, n, tick);
+				/* A genuine partial response is safe to share: its
+				 * unavailable engines stay explicit, not zero. */
+				if (n && !stat(HNAT "hnat_stats", &after) &&
+				    provider_same(&provider, &after))
+					cache_write(dir, "ppe", buf, n, tick, &provider);
 			}
 		}
 		if (lock >= 0)
 			close(lock);
 	}
 	close(dir);
+	if (stat(HNAT "hnat_stats", &after) || !provider_same(&provider, &after))
+		return 1;
 	return !n || fwrite(buf, 1, n, stdout) != n;
 }
 
@@ -1561,6 +1606,20 @@ static Json *status(bool display)
 		put(out, "flow_diagnostics", optional(HNAT "flow_diagnostics", 65536, "hnat_owner_ledger"));
 	if (!display)
 		put(out, "firmware_communication", optional(NPU "communication", 4096, "host_mailbox_transport"));
+	else {
+		Json *comm = object();
+		number(comm, "schema", 1);
+		flag(comm, "available", false);
+		text(comm, "read_coverage", "not_requested");
+		put(out, "firmware_communication", comm);
+		if (!json_object_object_get(out, "flow_diagnostics")) {
+			Json *flow = object();
+			number(flow, "schema", 1);
+			flag(flow, "available", false);
+			text(flow, "read_coverage", "not_requested");
+			put(out, "flow_diagnostics", flow);
+		}
+	}
 	return out;
 }
 

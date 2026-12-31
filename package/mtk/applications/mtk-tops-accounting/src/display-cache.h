@@ -8,12 +8,12 @@
 /* Display only. Never called by the default real-time utilization CLI or
  * explicit diagnostics. No worker and no hardware access on a cache hit. */
 #define CACHE_DIR SYSROOT "/tmp/mtk-tops-telemetry"
-#define CACHE_MAGIC UINT32_C(0x4d544b31)
+#define CACHE_MAGIC UINT32_C(0x4d544b32)
 #define CACHE_MAX 4096
 #define CACHE_WAIT_MS 250
 
 struct display_header {
-	uint64_t tick;
+	uint64_t tick, device, inode;
 	uint32_t magic, size;
 };
 
@@ -54,7 +54,15 @@ static bool exact_io(int fd, void *data, size_t len, bool output)
 	return true;
 }
 
-static size_t cache_read(int dir, const char *name, void *value, size_t cap, unsigned ttl)
+/* A module unload/reload or replacement must not inherit the previous
+ * provider's cached sample, even inside the display TTL. */
+static bool provider_same(const struct stat *a, const struct stat *b)
+{
+	return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+static size_t cache_read(int dir, const char *name, void *value, size_t cap,
+			 unsigned ttl, const struct stat *provider)
 {
 	struct display_header h;
 	struct stat st;
@@ -65,6 +73,7 @@ static size_t cache_read(int dir, const char *name, void *value, size_t cap, uns
 	    S_ISREG(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 077) &&
 	    exact_io(fd, &h, sizeof(h), false) && h.magic == CACHE_MAGIC &&
 	    h.size && h.size <= cap && h.tick <= now && now - h.tick < ttl &&
+	    h.device == (uint64_t)provider->st_dev && h.inode == (uint64_t)provider->st_ino &&
 	    st.st_size == (off_t)(sizeof(h) + h.size) &&
 	    exact_io(fd, value, h.size, false))
 		n = h.size;
@@ -73,10 +82,12 @@ static size_t cache_read(int dir, const char *name, void *value, size_t cap, uns
 	return n;
 }
 
-static void cache_write(int dir, const char *name, const void *value, size_t len, uint64_t tick)
+static void cache_write(int dir, const char *name, const void *value, size_t len,
+			uint64_t tick, const struct stat *provider)
 {
 	char tmp[64];
-	struct display_header h = { .tick = tick, .magic = CACHE_MAGIC, .size = (uint32_t)len };
+	struct display_header h = { .tick = tick, .magic = CACHE_MAGIC, .size = (uint32_t)len,
+		.device = (uint64_t)provider->st_dev, .inode = (uint64_t)provider->st_ino };
 	if (tick == UINT64_MAX || !len || len > CACHE_MAX ||
 	    snprintf(tmp, sizeof(tmp), "%s.new", name) >= (int)sizeof(tmp))
 		return;
@@ -107,8 +118,9 @@ static int cache_lock(int dir, const char *name)
 	for (;;) {
 		if (!flock(fd, LOCK_EX | LOCK_NB))
 			return fd;
+		int failure = errno;
 		uint64_t now = boot_ms();
-		if (errno != EWOULDBLOCK || now == UINT64_MAX || now < start ||
+		if (failure != EWOULDBLOCK || now == UINT64_MAX || now < start ||
 		    now - start >= CACHE_WAIT_MS)
 			break;
 		struct timespec pause = { .tv_nsec = 10000000 };
