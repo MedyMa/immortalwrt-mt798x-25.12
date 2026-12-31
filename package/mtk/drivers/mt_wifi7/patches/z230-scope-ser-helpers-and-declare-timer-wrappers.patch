@@ -1,0 +1,69 @@
+Subject: [PATCH] wifi7: scope local SER helpers and declare timer wrappers
+
+Keep private SER helpers in their translation units. Use the existing
+kernel-version-specific timer declarations for the four wrappers defined
+outside the common timer source. Leave exported entry points unchanged.
+
+--- a/mt_wifi/hw_ctrl/hw_ctrl_basic.c
++++ b/mt_wifi/hw_ctrl/hw_ctrl_basic.c
+@@ -288,7 +288,7 @@
+ }
+ 
+ 
+-INT ser_init(RTMP_ADAPTER *pAd)
++static INT ser_init(RTMP_ADAPTER *pAd)
+ {
+ 	INT Status = 0, ret = 0;
+ 	HW_CTRL_T *hw_ctrl = &pAd->HwCtrl;
+@@ -324,7 +324,7 @@
+ }
+ 
+ 
+-INT ser_exit(RTMP_ADAPTER *pAd)
++static INT ser_exit(RTMP_ADAPTER *pAd)
+ {
+ 	INT32 ret;
+ 	HW_CTRL_T *hw_ctrl = &pAd->HwCtrl;
+--- a/mt_wifi/hw_ctrl/ser_mngr/ser_mngr.c
++++ b/mt_wifi/hw_ctrl/ser_mngr/ser_mngr.c
+@@ -633,7 +633,7 @@
+ 	return invalid_event;
+ }
+ 
+-UINT32 ser_timediff(
++static UINT32 ser_timediff(
+ 	UINT32 time1,
+ 	UINT32 time2)
+ {
+@@ -722,7 +722,7 @@
+ 	return 1;
+ }
+ 
+-UINT8 ser_get_chip_by_pAd(
++static UINT8 ser_get_chip_by_pAd(
+ 	struct _RTMP_ADAPTER *ad,
+ 	UINT32 *chip_id)
+ {
+--- a/mt_wifi/include/rtmp_timer.h
++++ b/mt_wifi/include/rtmp_timer.h
+@@ -221,6 +221,11 @@
+ DECLARE_TIMER_FUNCTION(MlmePeriodicExecTimer);
+ DECLARE_TIMER_FUNCTION(MlmeRssiReportExec);
+ DECLARE_TIMER_FUNCTION(AsicRxAntEvalTimeout);
++DECLARE_TIMER_FUNCTION(ba_ori_session_setup_timeout);
++
++#if defined(MBSS_SUPPORT) && defined(DOT11_EHT_BE)
++DECLARE_TIMER_FUNCTION(MBSS_Reconfig_TO);
++#endif
+ 
+ #ifdef DOT11W_PMF_SUPPORT
+ DECLARE_TIMER_FUNCTION(PMF_SAQueryTimeOut);
+@@ -230,6 +235,8 @@
+ 
+ #ifdef CONFIG_AP_SUPPORT
+ DECLARE_TIMER_FUNCTION(APDetectOverlappingExec);
++DECLARE_TIMER_FUNCTION(_bcn_bpcc_trigger);
++DECLARE_TIMER_FUNCTION(_bcn_bpcc_op_lock_to);
+ 
+ #ifdef DOT11N_DRAFT3
+ DECLARE_TIMER_FUNCTION(Bss2040CoexistTimeOut);
