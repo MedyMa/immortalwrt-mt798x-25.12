@@ -21,7 +21,7 @@ fallback.
  #include "nf_hnat_mtk.h"
  #include "hnat_api.h"
  #include "hnat.h"
-@@ -1378,44 +1378,115 @@ static unsigned int is_ppe_support_type
+@@ -1378,44 +1379,115 @@ static unsigned int is_ppe_support_type
  	return 0;
  }
  

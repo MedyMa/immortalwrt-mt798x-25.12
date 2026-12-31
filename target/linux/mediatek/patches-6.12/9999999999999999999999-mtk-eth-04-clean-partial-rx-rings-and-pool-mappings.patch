@@ -6,6 +6,14 @@ releases every completed allocation, including on the first open. Let Page
 Pool release its own persistent DMA mappings instead of unmapping them as
 ordinary fragments before returning pages to the pool.
 
+DMA address zero is valid, and a 36-bit address such as 0x100000000 also
+has a zero rxd1. Do not use that register as the allocation sentinel.
+ring->data is assigned only after successful buffer allocation and DMA
+mapping, and already guards the cleanup loop. Use that ownership record
+so plain mappings and Page Pool buffers are both released at this boundary.
+
+Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
+
 --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
 +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
 @@ -3502,6 +3502,9 @@
@@ -26,7 +34,13 @@ ordinary fragments before returning pages to the pool.
  	ring->calc_idx_update = false;
  	ring->calc_idx = rx_dma_size - 1;
  	if (rx_flag == MTK_RX_FLAGS_QDMA)
-@@ -3639,8 +3641,11 @@
+@@ -3633,14 +3635,14 @@
+ 				continue;
+ 
+ 			rxd = ring->dma + i * eth->soc->rx.desc_size;
+-			if (!rxd->rxd1)
+-				continue;
+-
  			if (MTK_HAS_CAPS(eth->soc->caps, MTK_36BIT_DMA))
  				addr64 = RX_DMA_GET_ADDR64(rxd->rxd2);
  

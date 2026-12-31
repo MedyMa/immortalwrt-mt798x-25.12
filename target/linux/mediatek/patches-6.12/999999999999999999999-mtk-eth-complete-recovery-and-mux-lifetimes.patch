@@ -6,6 +6,7 @@ registered NPU client, and leave DMA untouched after missing quiesce ACKs.
 Bound all waits and make them cancelable before device teardown. A failed
 stop-to-reset fallback must resume WiFi with RESET_DONE, not START_TRAFFIC.
 
+Use per-port SYSCFG0 updates for both USXGMII and SGMII routing.
 Track each MAC's successful open so a failed mux/reset reopen cannot close
 another port's DMA reference. Retry failed mux opens and exclude switches
 during FE recovery. Keep diagnostic readers alive until their nodes drain,
@@ -566,3 +567,80 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  };
  
  /* struct mtk_mux_data -	the structure that holds the private data about the
+--- a/drivers/net/ethernet/mediatek/mtk_eth_path.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_path.c
+@@ -201,32 +201,28 @@
+ static int set_mux_gmac123_to_usxgmii(struct mtk_eth *eth, u64 path)
+ {
+-	unsigned int val = 0;
++	unsigned int mask = 0;
+ 	bool updated = true;
+ 	int mac_id = 0;
+ 
+-	/* Disable SYSCFG1 SGMII */
+-	regmap_read(eth->ethsys, ETHSYS_SYSCFG0, &val);
+-
+ 	switch (path) {
+ 	case MTK_ETH_PATH_GMAC1_USXGMII:
+-		val &= ~(u32)SYSCFG0_SGMII_GMAC1_V2;
++		mask = SYSCFG0_SGMII_GMAC1_V2;
+ 		mac_id = MTK_GMAC1_ID;
+ 		break;
+ 	case MTK_ETH_PATH_GMAC2_USXGMII:
+-		val &= ~(u32)SYSCFG0_SGMII_GMAC2_V2;
++		mask = SYSCFG0_SGMII_GMAC2_V2;
+ 		mac_id = MTK_GMAC2_ID;
+ 		break;
+ 	case MTK_ETH_PATH_GMAC3_USXGMII:
+-		val &= ~(u32)SYSCFG0_SGMII_GMAC3_V2;
++		mask = SYSCFG0_SGMII_GMAC3_V2;
+ 		mac_id = MTK_GMAC3_ID;
+ 		break;
+ 	default:
+ 		updated = false;
+ 	};
+ 
+ 	if (updated) {
+-		regmap_update_bits(eth->ethsys, ETHSYS_SYSCFG0,
+-				   SYSCFG0_SGMII_MASK, val);
++		regmap_clear_bits(eth->ethsys, ETHSYS_SYSCFG0, mask);
+ 
+ 		if (mac_id == MTK_GMAC2_ID)
+ 			regmap_set_bits(eth->infra, TOP_MISC_NETSYS_PCS_MUX,
+@@ -242,30 +238,26 @@
+ static int set_mux_gmac123_to_gephy_sgmii(struct mtk_eth *eth, u64 path)
+ {
+-	unsigned int val = 0;
++	unsigned int mask = 0;
+ 	bool updated = true;
+ 
+-	regmap_read(eth->ethsys, ETHSYS_SYSCFG0, &val);
+-
+ 	switch (path) {
+ 	case MTK_ETH_PATH_GMAC1_SGMII:
+-		val |= SYSCFG0_SGMII_GMAC1_V2;
++		mask = SYSCFG0_SGMII_GMAC1_V2;
+ 		break;
+ 	case MTK_ETH_PATH_GMAC2_GEPHY:
+-		val &= ~(u32)SYSCFG0_SGMII_GMAC2_V2;
+-		break;
+ 	case MTK_ETH_PATH_GMAC2_SGMII:
+-		val |= SYSCFG0_SGMII_GMAC2_V2;
++		mask = SYSCFG0_SGMII_GMAC2_V2;
+ 		break;
+ 	case MTK_ETH_PATH_GMAC3_SGMII:
+-		val |= SYSCFG0_SGMII_GMAC3_V2;
++		mask = SYSCFG0_SGMII_GMAC3_V2;
+ 		break;
+ 	default:
+ 		updated = false;
+ 	}
+ 
+ 	if (updated)
+-		regmap_update_bits(eth->ethsys, ETHSYS_SYSCFG0,
+-				   SYSCFG0_SGMII_MASK, val);
++		regmap_update_bits(eth->ethsys, ETHSYS_SYSCFG0, mask,
++				   path == MTK_ETH_PATH_GMAC2_GEPHY ? 0 : mask);
+ 
+ 	dev_dbg(eth->dev, "path %s in %s updated = %d\n",
+ 		mtk_eth_path_name(path), __func__, updated);

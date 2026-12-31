@@ -156,7 +156,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4da8f23cdf716cd33
  	if (eth->dummy_dev) {
  		mtk_napi_del(eth);
  		free_netdev(eth->dummy_dev);
-@@ -7753,16 +7780,15 @@
+@@ -7753,16 +7775,15 @@
  	mtk_gso_skb_copy_head = NULL;
  	mtk_ip_frag_skb_copy_head = NULL;
  
@@ -178,7 +178,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4da8f23cdf716cd33
  		if (mac->sgmii_pcs)
  			mtk_pcs_lynxi_put(mac->sgmii_pcs);
  
-@@ -7770,14 +7796,23 @@
+@@ -7770,14 +7791,23 @@
  			mtk_usxgmii_pcs_put(mac->usxgmii_pcs);
  	}
  

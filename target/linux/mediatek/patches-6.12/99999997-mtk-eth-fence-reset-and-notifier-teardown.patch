@@ -239,7 +239,7 @@ Subject: [PATCH] net: mediatek: fence reset producers and unregister reset notif
  }
  
  static int mtk_cleanup(struct mtk_eth *eth)
-@@ -7738,7 +7775,9 @@
+@@ -7742,7 +7779,9 @@
  
  	platform_set_drvdata(pdev, eth);
  #if defined(CONFIG_NET_MEDIATEK_HNAT) || defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
@@ -250,7 +250,7 @@ Subject: [PATCH] net: mediatek: fence reset producers and unregister reset notif
  #endif
  	schedule_delayed_work(&eth->reset.monitor_work,
  			      MTK_DMA_MONITOR_TIMEOUT);
-@@ -7749,6 +7788,7 @@
+@@ -7753,6 +7792,7 @@
  	return 0;
  
  err_unreg_netdev:
@@ -258,7 +258,7 @@ Subject: [PATCH] net: mediatek: fence reset producers and unregister reset notif
  	mtk_unreg_dev(eth);
  #if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
  err_deinit_ppe:
-@@ -7780,6 +7820,7 @@
+@@ -7772,6 +7812,7 @@
  	mtk_release_all_muxes(eth);
  	mtk_mdio_cleanup(eth);
  err_free_dev:
@@ -266,7 +266,7 @@ Subject: [PATCH] net: mediatek: fence reset producers and unregister reset notif
  	mtk_free_dev(eth);
  err_deinit_hw:
  	mtk_hw_deinit(eth);
-@@ -7784,9 +7825,9 @@
+@@ -7792,9 +7833,9 @@
  	mtk_gso_skb_copy_head = NULL;
  	mtk_ip_frag_skb_copy_head = NULL;
  

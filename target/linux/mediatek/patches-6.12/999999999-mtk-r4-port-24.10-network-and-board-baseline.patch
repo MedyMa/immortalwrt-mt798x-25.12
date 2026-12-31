@@ -5615,7 +5615,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  void mtk_w32(struct mtk_eth *eth, u32 val, unsigned reg)
  {
  	__raw_writel(val, eth->base + reg);
-@@ -399,26 +423,20 @@
+@@ -399,26 +423,21 @@
  	return reg;
  }
  
@@ -5626,35 +5626,23 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
 -
  static int mtk_mdio_busy_wait(struct mtk_eth *eth)
  {
--	u32 val;
--	int ret;
--
--	ret = read_poll_timeout(mtk_r32, val,
--				!(val & PHY_IAC_ACCESS),
--				10,
--				jiffies_to_usecs(PHY_IAC_TIMEOUT),
--				false,
--				eth, MTK_PHY_IAC);
--	if (ret)
--		dev_err(eth->dev, "mdio: MDIO timeout\n");
--
--	return ret;
-+	unsigned long t_start = jiffies;
-+
-+	while (1) {
-+		if (!(mtk_r32(eth, MTK_PHY_IAC) & PHY_IAC_ACCESS))
-+			return 0;
-+		if (time_after(jiffies, t_start + PHY_IAC_TIMEOUT))
-+			break;
-+		cond_resched();
-+	}
-+
-+	dev_err(eth->dev, "mdio: MDIO timeout\n");
-+	return -ETIMEDOUT;
+ 	u32 val;
+ 	int ret;
+ 
+ 	ret = read_poll_timeout(mtk_r32, val,
+ 				!(val & PHY_IAC_ACCESS),
+ 				10,
+ 				jiffies_to_usecs(PHY_IAC_TIMEOUT),
+ 				false,
+ 				eth, MTK_PHY_IAC);
+ 	if (ret)
+ 		dev_err(eth->dev, "mdio: MDIO timeout\n");
+ 
+ 	return ret;
  }
  
  int _mtk_mdio_write_c22(struct mtk_eth *eth, u32 phy_addr, u32 phy_reg,
-@@ -567,6 +585,16 @@
+@@ -567,6 +586,16 @@
  	struct mtk_eth *eth = bus->priv;
  
  	return _mtk_mdio_read_c45(eth, phy_addr, devad, phy_reg);
@@ -5671,7 +5659,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static int mt7621_gmac0_rgmii_adjust(struct mtk_eth *eth,
-@@ -634,37 +662,6 @@
+@@ -634,37 +663,6 @@
  		return true;
  
  	return false;
@@ -5709,7 +5697,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static struct phylink_pcs *mtk_mac_select_pcs(struct phylink_config *config,
-@@ -711,8 +708,7 @@
+@@ -711,8 +709,7 @@
  
  	if (!mtk_interface_mode_is_xgmii(mac->interface)) {
  		mcr_cur = mtk_r32(mac->hw, MTK_MAC_MCR(mac->id));
@@ -5719,7 +5707,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  		if (val <= 1518)
  			mcr_new |= MAC_MCR_MAX_RX(MAC_MCR_MAX_RX_1518);
-@@ -720,11 +716,8 @@
+@@ -720,11 +717,8 @@
  			mcr_new |= MAC_MCR_MAX_RX(MAC_MCR_MAX_RX_1536);
  		else if (val <= 1552)
  			mcr_new |= MAC_MCR_MAX_RX(MAC_MCR_MAX_RX_1552);
@@ -5732,57 +5720,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  		if (mcr_new != mcr_cur)
  			mtk_w32(mac->hw, mcr_new, MTK_MAC_MCR(mac->id));
-@@ -741,25 +734,6 @@
- 	}
- }
- 
--static u32 mtk_syscfg0_sgmii_mask(struct mtk_mac *mac)
--{
--	struct mtk_eth *eth = mac->hw;
--
--	if (mtk_is_netsys_v1(eth))
--		return SYSCFG0_SGMII_MASK;
--
--	switch (mac->id) {
--	case MTK_GMAC1_ID:
--		return SYSCFG0_SGMII_GMAC1_V2;
--	case MTK_GMAC2_ID:
--		return SYSCFG0_SGMII_GMAC2_V2;
--	case MTK_GMAC3_ID:
--		return SYSCFG0_SGMII_GMAC3_V2;
--	default:
--		return 0;
--	}
--}
--
- static void mtk_mac_config(struct phylink_config *config, unsigned int mode,
- 			   const struct phylink_link_state *state)
- {
-@@ -767,7 +741,7 @@
- 					   phylink_config);
- 	struct mtk_eth *eth = mac->hw;
- 	int val, ge_mode, err = 0;
--	u32 i, sgmii_mask;
-+	u32 i;
- 
- 	/* MT76x8 has no hardware settings between for the MAC */
- 	if (!MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7628) &&
-@@ -870,12 +844,11 @@
- 		/* The path GMAC to SGMII will be enabled once the SGMIISYS is
- 		 * being setup done.
- 		 */
--		sgmii_mask = mtk_syscfg0_sgmii_mask(mac);
--
- 		regmap_read(eth->ethsys, ETHSYS_SYSCFG0, &val);
- 
- 		regmap_update_bits(eth->ethsys, ETHSYS_SYSCFG0,
--				   sgmii_mask, 0);
-+				   SYSCFG0_SGMII_MASK,
-+				   ~(u32)SYSCFG0_SGMII_MASK);
- 
- 		/* Save the syscfg0 value for mac_finish */
- 		mac->syscfg0 = val;
-@@ -906,14 +879,11 @@
+@@ -906,14 +900,11 @@
  			if ((mtk_interface_mode_is_xgmii(mac->interface) ||
  			     mac->interface == PHY_INTERFACE_MODE_NA) &&
  			    !mtk_check_gmac23_idle(mac) &&
@@ -5801,7 +5739,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	mac->interface = state->interface;
  	mtk_set_mcr_max_rx(mac, eth->rx_buf_len);
  
-@@ -929,6 +899,31 @@
+@@ -929,6 +920,31 @@
  		mac->id, phy_modes(state->interface), err);
  }
  
@@ -5833,22 +5771,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  static int mtk_mac_finish(struct phylink_config *config, unsigned int mode,
  			  phy_interface_t interface)
  {
-@@ -939,12 +934,9 @@
- 
- 	/* Enable SGMII */
- 	if (interface == PHY_INTERFACE_MODE_SGMII ||
--	    phy_interface_mode_is_8023z(interface)) {
--		u32 sgmii_mask = mtk_syscfg0_sgmii_mask(mac);
--
-+	    phy_interface_mode_is_8023z(interface))
- 		regmap_update_bits(eth->ethsys, ETHSYS_SYSCFG0,
--				   sgmii_mask, mac->syscfg0);
--	}
-+				   SYSCFG0_SGMII_MASK, mac->syscfg0);
- 
- 	/* Setup gmac */
- 	mcr_cur = mtk_r32(mac->hw, MTK_MAC_MCR(mac->id));
-@@ -965,9 +957,6 @@
+@@ -965,9 +981,6 @@
  	struct mtk_mac *mac = container_of(config, struct mtk_mac,
  					   phylink_config);
  	struct mtk_eth *eth = mac->hw;
@@ -5858,7 +5781,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	if (!mtk_interface_mode_is_xgmii(interface)) {
  		mtk_m32(mac->hw, MAC_MCR_TX_EN | MAC_MCR_RX_EN | MAC_MCR_FORCE_LINK, 0, MTK_MAC_MCR(mac->id));
-@@ -1012,16 +1001,6 @@
+@@ -1012,16 +1025,6 @@
  		atomic_inc(&eth->qdma_shaper.refcnt[idx]);
  	else if (atomic_read(&eth->qdma_shaper.refcnt[idx]))
  		atomic_dec(&eth->qdma_shaper.refcnt[idx]);
@@ -5875,7 +5798,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static void mtk_set_queue_speed(struct mtk_eth *eth, unsigned int idx,
-@@ -1138,8 +1117,7 @@
+@@ -1138,8 +1141,7 @@
  		eth->qdma_shaper.speed[idx] = speed;
  
  out:
@@ -5885,7 +5808,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	mtk_w32(eth, val, soc->reg_map->qdma.qtx_sch + ofs);
  }
  
-@@ -1152,25 +1130,26 @@
+@@ -1152,25 +1154,26 @@
  	mac->tx_lpi_enabled = enable;
  
  	mcr = mcr_cur = mtk_r32(eth, MTK_MAC_MCR(mac->id));
@@ -5918,7 +5841,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	/* Only update control register when needed! */
  	if (mcr != mcr_cur)
-@@ -1186,7 +1165,6 @@
+@@ -1186,7 +1189,6 @@
  
  	mcr = mtk_r32(mac->hw, MTK_MAC_MCR(mac->id));
  	mcr &= ~(MAC_MCR_SPEED_100 | MAC_MCR_SPEED_1000 |
@@ -5926,7 +5849,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		 MAC_MCR_FORCE_DPX | MAC_MCR_FORCE_TX_FC |
  		 MAC_MCR_FORCE_RX_FC);
  
-@@ -1215,8 +1193,7 @@
+@@ -1215,8 +1217,7 @@
  	mtk_w32(mac->hw, mcr, MTK_MAC_MCR(mac->id));
  
  	if (mode == MLO_AN_PHY && phy)
@@ -5936,7 +5859,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static void mtk_xgdm_mac_link_up(struct mtk_mac *mac,
-@@ -1231,7 +1208,7 @@
+@@ -1231,7 +1232,7 @@
  		return;
  
  	/* Eliminate the interference(before link-up) caused by PHY noise */
@@ -5945,7 +5868,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	mdelay(20);
  	mtk_m32(mac->hw, XMAC_GLB_CNTCLR, XMAC_GLB_CNTCLR, MTK_XMAC_CNT_CTRL(mac->id));
  
-@@ -1277,48 +1254,73 @@
+@@ -1277,48 +1278,73 @@
  					   phylink_config);
  
  	mac->speed = speed;
@@ -6032,7 +5955,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	mii_np = of_get_child_by_name(eth->dev->of_node, "mdio-bus");
  	if (!mii_np) {
-@@ -1342,40 +1344,11 @@
+@@ -1342,40 +1368,11 @@
  	eth->mii_bus->write = mtk_mdio_write_c22;
  	eth->mii_bus->read_c45 = mtk_mdio_read_c45;
  	eth->mii_bus->write_c45 = mtk_mdio_write_c45;
@@ -6074,7 +5997,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	ret = of_mdiobus_register(eth->mii_bus, mii_np);
  
  err_put_node:
-@@ -1467,158 +1440,10 @@
+@@ -1467,158 +1464,10 @@
  	return 0;
  }
  
@@ -6233,7 +6156,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	u64_stats_update_begin(&hw_stats->syncp);
  
-@@ -1630,14 +1455,53 @@
+@@ -1630,14 +1479,53 @@
  		hw_stats->rx_checksum_errors +=
  			mtk_r32(mac->hw, MT7628_SDM_CS_ERR);
  	} else {
@@ -6295,7 +6218,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		}
  	}
  
-@@ -1694,7 +1558,7 @@
+@@ -1694,7 +1582,7 @@
  
  static inline int mtk_max_frag_size(struct mtk_eth *eth, int mtu)
  {
@@ -6304,7 +6227,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	if (mtu + MTK_RX_ETH_HLEN < eth->rx_buf_len)
  		mtu = eth->rx_buf_len - MTK_RX_ETH_HLEN;
  
-@@ -1745,8 +1609,8 @@
+@@ -1745,8 +1633,8 @@
  {
  	u64 start, end;
  
@@ -6315,7 +6238,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	if ((offset >= start) && (offset + size - 1 <= end))
  		return true;
  
-@@ -1763,21 +1627,20 @@
+@@ -1763,21 +1651,20 @@
  	int i, j, len;
  
  	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SRAM) &&
@@ -6341,7 +6264,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	for (j = 0; j < DIV_ROUND_UP(soc->tx.fq_dma_size, MTK_FQ_DMA_LENGTH); j++) {
  		len = min_t(int, cnt - j * MTK_FQ_DMA_LENGTH, MTK_FQ_DMA_LENGTH);
-@@ -1796,11 +1659,11 @@
+@@ -1796,11 +1683,11 @@
  		for (i = 0; i < len; i++) {
  			struct mtk_tx_dma_v2 *txd;
  
@@ -6355,7 +6278,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  			txd->txd3 = TX_DMA_PLEN0(MTK_QDMA_PAGE_SIZE);
  			if (MTK_HAS_CAPS(soc->caps, MTK_36BIT_DMA))
-@@ -1830,9 +1693,9 @@
+@@ -1830,9 +1717,9 @@
  }
  
  static struct mtk_tx_buf *mtk_desc_to_tx_buf(struct mtk_tx_ring *ring,
@@ -6368,7 +6291,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	return &ring->buf[idx];
  }
-@@ -1843,27 +1706,40 @@
+@@ -1843,27 +1730,40 @@
  	return ring->dma_pdma - (struct mtk_tx_dma *)ring->dma + dma;
  }
  
@@ -6425,7 +6348,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  
  	if (tx_buf->data && tx_buf->data != (void *)MTK_DMA_DUMMY_DESC) {
-@@ -1885,6 +1761,7 @@
+@@ -1885,6 +1785,7 @@
  				xdp_return_frame(xdpf);
  		}
  	}
@@ -6433,7 +6356,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	tx_buf->data = NULL;
  }
  
-@@ -1978,9 +1855,6 @@
+@@ -1978,9 +1879,6 @@
  		data &= ~(0xf << TX_DMA_FPORT_SHIFT_V2);
  		data |= 0x3 << TX_DMA_FPORT_SHIFT_V2;
  	}
@@ -6443,7 +6366,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	WRITE_ONCE(desc->txd4, data);
  
  	data = 0;
-@@ -1991,10 +1865,10 @@
+@@ -1991,10 +1889,10 @@
  		if (info->csum)
  			data |= TX_DMA_CHKSUM_V2;
  		if (mtk_is_netsys_v3_or_greater(eth) && netdev_uses_dsa(dev))
@@ -6457,7 +6380,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  	WRITE_ONCE(desc->txd5, data);
  
-@@ -2004,11 +1878,7 @@
+@@ -2004,11 +1902,7 @@
  	WRITE_ONCE(desc->txd6, data);
  
  	WRITE_ONCE(desc->txd7, 0);
@@ -6470,7 +6393,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static void mtk_tx_set_dma_desc(struct net_device *dev, void *txd,
-@@ -2023,282 +1893,126 @@
+@@ -2023,282 +1917,126 @@
  		mtk_tx_set_dma_desc_v1(dev, txd, info);
  }
  
@@ -6844,7 +6767,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	/* make sure that all changes to the dma ring are flushed before we
  	 * continue
-@@ -2307,11 +2021,11 @@
+@@ -2307,11 +2045,11 @@
  
  	if (MTK_HAS_CAPS(soc->caps, MTK_QDMA)) {
  		if (netif_xmit_stopped(txq) || !netdev_xmit_more())
@@ -6858,7 +6781,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  					 ring->dma_size);
  		mtk_w32(eth, next_idx, MT7628_TX_CTX_IDX0);
  	}
-@@ -2320,20 +2034,18 @@
+@@ -2320,20 +2058,18 @@
  
  err_dma:
  	do {
@@ -6883,7 +6806,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	return -ENOMEM;
  }
-@@ -2353,9 +2065,6 @@
+@@ -2353,9 +2089,6 @@
  		nfrags += skb_shinfo(skb)->nr_frags;
  	}
  
@@ -6893,7 +6816,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	return nfrags;
  }
  
-@@ -2396,27 +2105,7 @@
+@@ -2396,27 +2129,7 @@
  		if (skb_frag_size(&skb_shinfo(skb)->frags[i]) < min_size)
  			return true;
  
@@ -6921,7 +6844,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static netdev_tx_t mtk_start_xmit(struct sk_buff *skb, struct net_device *dev)
-@@ -2426,7 +2115,6 @@
+@@ -2426,7 +2139,6 @@
  	struct mtk_tx_ring *ring = &eth->tx_ring;
  	struct net_device_stats *stats = &dev->stats;
  	struct sk_buff *segs, *next;
@@ -6929,7 +6852,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	bool gso = false;
  	int tx_num;
  
-@@ -2456,42 +2144,37 @@
+@@ -2456,42 +2168,37 @@
  		return NETDEV_TX_BUSY;
  	}
  
@@ -6991,7 +6914,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  				stats->tx_dropped++;
  				dev_kfree_skb_any(skb);
  		}
-@@ -2601,6 +2284,8 @@
+@@ -2601,6 +2308,8 @@
  						txd_info->size, DMA_TO_DEVICE);
  		if (unlikely(dma_mapping_error(eth->dma_dev, txd_info->addr)))
  			return -ENOMEM;
@@ -7000,7 +6923,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	} else {
  		struct page *page = virt_to_head_page(data);
  
-@@ -2656,7 +2341,7 @@
+@@ -2656,7 +2365,7 @@
  	}
  	htxd = txd;
  
@@ -7009,7 +6932,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	memset(tx_buf, 0, sizeof(*tx_buf));
  	htx_buf = tx_buf;
  
-@@ -2675,7 +2360,7 @@
+@@ -2675,7 +2384,7 @@
  				goto unmap;
  
  			tx_buf = mtk_desc_to_tx_buf(ring, txd,
@@ -7018,7 +6941,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  			memset(tx_buf, 0, sizeof(*tx_buf));
  			n_desc++;
  		}
-@@ -2713,7 +2398,7 @@
+@@ -2713,7 +2422,7 @@
  	} else {
  		int idx;
  
@@ -7027,7 +6950,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		mtk_w32(eth, NEXT_DESP_IDX(idx, ring->dma_size),
  			MT7628_TX_CTX_IDX0);
  	}
-@@ -2724,7 +2409,7 @@
+@@ -2724,7 +2433,7 @@
  
  unmap:
  	while (htxd != txd) {
@@ -7036,7 +6959,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		mtk_tx_unmap(eth, tx_buf, NULL, false);
  
  		htxd->txd3 = TX_DMA_LS0 | TX_DMA_OWNER_CPU;
-@@ -2849,20 +2534,22 @@
+@@ -2849,20 +2558,22 @@
  	int done = 0, bytes = 0;
  	dma_addr_t dma_addr = DMA_MAPPING_ERROR;
  	int ppe_idx = 0;
@@ -7063,7 +6986,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		data = ring->data[idx];
  
  		if (!mtk_rx_get_desc(eth, &trxd, rxd))
-@@ -2889,31 +2576,19 @@
+@@ -2889,31 +2600,19 @@
  			mac = RX_DMA_GET_SPORT(trxd.rxd4) - 1;
  		}
  
@@ -7101,7 +7024,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		ppe_idx = eth->mac[mac]->ppe_idx;
  
  		if (unlikely(test_bit(MTK_RESETTING, &eth->state)))
-@@ -2998,40 +2673,29 @@
+@@ -2998,40 +2697,29 @@
  
  			skb_reserve(skb, NET_SKB_PAD + NET_IP_ALIGN);
  			skb_put(skb, pktlen);
@@ -7162,7 +7085,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		if (mtk_is_netsys_v3_or_greater(eth)) {
  			reason = FIELD_GET(MTK_RXD5_PPE_CPU_REASON, trxd.rxd5);
  			hash = trxd.rxd5 & MTK_RXD5_FOE_ENTRY;
-@@ -3047,7 +2711,7 @@
+@@ -3047,7 +2735,7 @@
  					     PKT_HASH_TYPE_L4);
  			rxdcsum = &trxd.rxd4;
  		}
@@ -7171,7 +7094,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		if (*rxdcsum & eth->soc->rx.dma_l4_valid)
  			skb->ip_summed = CHECKSUM_UNNECESSARY;
  		else
-@@ -3066,15 +2730,50 @@
+@@ -3066,15 +2754,50 @@
  				skb_dst_set_noref(skb, &eth->dsa_meta[port]->dst);
  		}
  
@@ -7226,7 +7149,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		}
  
  		if (sent_ppd && ppd_dev){
-@@ -3083,7 +2782,15 @@
+@@ -3083,7 +2806,15 @@
  			skb->mark = 0x78681415;
  		}
  		skb_record_rx_queue(skb, 0);
@@ -7243,7 +7166,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  skip_rx:
  		ring->data[idx] = new_data;
-@@ -3189,14 +2896,9 @@
+@@ -3189,14 +2920,9 @@
  			break;
  
  		tx_buf = mtk_desc_to_tx_buf(ring, desc,
@@ -7259,7 +7182,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  		if (tx_buf->data != (void *)MTK_DMA_DUMMY_DESC) {
  			if (tx_buf->type == MTK_TYPE_SKB)
-@@ -3238,11 +2940,6 @@
+@@ -3238,11 +2964,6 @@
  		if (!tx_buf->data)
  			break;
  
@@ -7271,7 +7194,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		if (tx_buf->data != (void *)MTK_DMA_DUMMY_DESC) {
  			if (tx_buf->type == MTK_TYPE_SKB)
  				mtk_poll_tx_done(eth, state, 0, tx_buf->data);
-@@ -3250,7 +2947,7 @@
+@@ -3250,7 +2971,7 @@
  		}
  		mtk_tx_unmap(eth, tx_buf, &bq, true);
  
@@ -7280,7 +7203,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		ring->last_free = desc;
  		atomic_inc(&ring->free_count);
  
-@@ -3370,7 +3067,7 @@
+@@ -3370,7 +3091,7 @@
  {
  	const struct mtk_soc_data *soc = eth->soc;
  	struct mtk_tx_ring *ring = &eth->tx_ring;
@@ -7289,7 +7212,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	struct mtk_tx_dma_v2 *txd;
  	int ring_size;
  	u32 ofs, val;
-@@ -3383,10 +3080,10 @@
+@@ -3383,10 +3104,10 @@
  		goto no_tx_mem;
  
  	if (MTK_HAS_CAPS(soc->caps, MTK_SRAM) &&
@@ -7302,7 +7225,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		ring->in_sram = true;
  	} else {
  		ring->dma = dma_alloc_coherent(eth->dma_dev, ring_size * sz,
-@@ -3417,7 +3114,7 @@
+@@ -3417,7 +3138,7 @@
  	 * descriptors in ring->dma_pdma.
  	 */
  	if (!MTK_HAS_CAPS(soc->caps, MTK_QDMA)) {
@@ -7311,7 +7234,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  						    &ring->phys_pdma, GFP_KERNEL);
  		if (!ring->dma_pdma)
  			goto no_tx_mem;
-@@ -3433,7 +3130,7 @@
+@@ -3433,7 +3154,7 @@
  	atomic_set(&ring->full_count, 0);
  	ring->next_free = ring->dma;
  	ring->last_free = (void *)txd;
@@ -7320,7 +7243,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	ring->thresh = MAX_SKB_FRAGS;
  
  	/* make sure that all changes to the dma ring are flushed before we
-@@ -3445,13 +3142,11 @@
+@@ -3445,13 +3166,11 @@
  		mtk_w32(eth, ring->phys, soc->reg_map->qdma.ctx_ptr);
  		mtk_w32(eth, ring->phys, soc->reg_map->qdma.dtx_ptr);
  		mtk_w32(eth,
@@ -7335,7 +7258,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  			val = (QDMA_RES_THRES << 8) | QDMA_RES_THRES;
  			mtk_w32(eth, val, soc->reg_map->qdma.qtx_cfg + ofs);
  
-@@ -3469,7 +3164,7 @@
+@@ -3469,7 +3188,7 @@
  			if (mtk_is_netsys_v1(eth))
  				val |= MTK_QTX_SCH_LEAKY_BUCKET_EN;
  			mtk_w32(eth, val, soc->reg_map->qdma.qtx_sch + ofs);
@@ -7344,7 +7267,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		}
  		val = MTK_QDMA_TX_SCH_MAX_WFQ | (MTK_QDMA_TX_SCH_MAX_WFQ << 16);
  		mtk_w32(eth, val, soc->reg_map->qdma.tx_sch_rate);
-@@ -3490,6 +3185,7 @@
+@@ -3490,6 +3209,7 @@
  
  static void mtk_tx_clean(struct mtk_eth *eth)
  {
@@ -7352,7 +7275,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	struct mtk_tx_ring *ring = &eth->tx_ring;
  	int i;
  
-@@ -3501,14 +3197,14 @@
+@@ -3501,14 +3221,14 @@
  	}
  	if (!ring->in_sram && ring->dma) {
  		dma_free_coherent(eth->dma_dev,
@@ -7369,7 +7292,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  				  ring->dma_pdma, ring->phys_pdma);
  		ring->dma_pdma = NULL;
  	}
-@@ -3554,24 +3250,21 @@
+@@ -3554,24 +3274,21 @@
  
  		pp = mtk_create_page_pool(eth, &ring->xdp_q, ring_no,
  					  rx_dma_size);
@@ -7400,7 +7323,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  				&ring->phys, GFP_KERNEL);
  	} else {
  		ring->dma = tx_ring->dma + offset;
-@@ -3587,7 +3280,7 @@
+@@ -3587,7 +3304,7 @@
  		dma_addr_t dma_addr;
  		void *data;
  
@@ -7409,7 +7332,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		if (ring->page_pool) {
  			data = mtk_page_pool_get_buff(ring->page_pool,
  						      &dma_addr, GFP_KERNEL);
-@@ -3679,7 +3372,7 @@
+@@ -3679,7 +3396,7 @@
  			if (!ring->data[i])
  				continue;
  
@@ -7418,7 +7341,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  			if (!rxd->rxd1)
  				continue;
  
-@@ -3696,7 +3389,7 @@
+@@ -3696,7 +3413,7 @@
  
  	if (!in_sram && ring->dma) {
  		dma_free_coherent(eth->dma_dev,
@@ -7427,7 +7350,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  				  ring->dma, ring->phys);
  		ring->dma = NULL;
  	}
-@@ -3743,7 +3436,7 @@
+@@ -3743,7 +3460,7 @@
  	u32 reg_val;
  
  	reg_val = FIELD_PREP(MTK_GLO_MEM_IDX, MTK_LRO_MEM_IDX);
@@ -7436,7 +7359,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	reg_val |= FIELD_PREP(MTK_GLO_MEM_CMD, MTK_GLO_MEM_READ);
  	mtk_w32(eth, reg_val, MTK_GLO_MEM_CTRL);
  
-@@ -3809,9 +3502,6 @@
+@@ -3809,9 +3526,6 @@
  	/* switch priority comparison to packet count mode */
  	lro_ctrl_dw0 |= MTK_LRO_ALT_PKT_CNT_MODE;
  
@@ -7446,7 +7369,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	/* bandwidth threshold setting */
  	mtk_w32(eth, MTK_HW_LRO_BW_THRE, MTK_PDMA_LRO_CTRL_DW2);
  
-@@ -3820,7 +3510,7 @@
+@@ -3820,7 +3534,7 @@
  
  	/* set refresh timer for altering flows to 1 sec. (unit: 20us) */
  	mtk_w32(eth, (MTK_HW_LRO_TIMER_UNIT << 16) | MTK_HW_LRO_REFRESH_TIME,
@@ -7455,7 +7378,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	if (mtk_is_netsys_v3_or_greater(eth)) {
  		val = mtk_r32(eth, reg_map->pdma.rx_cfg);
-@@ -3833,9 +3523,6 @@
+@@ -3833,9 +3547,6 @@
  		lro_ctrl_dw3 |= MTK_ADMA_MODE | (MTK_HW_LRO_MAX_AGG_CNT & 0xff);
  	}
  
@@ -7465,7 +7388,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	/* the minimal remaining room of SDL0 in RXD for lro aggregation */
  	lro_ctrl_dw3 |= MTK_LRO_MIN_RXD_SDL;
  
-@@ -3852,7 +3539,7 @@
+@@ -3852,7 +3563,7 @@
  	mtk_w32(eth, 0xffffffff, MTK_PDMA_LRO_CTRL_DW1);
  
  	if (mtk_is_netsys_v2_or_greater(eth)) {
@@ -7474,7 +7397,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		mtk_m32(eth, MTK_RX_DONE_INT(MTK_HW_LRO_RING(i)),
  			MTK_RX_DONE_INT(MTK_HW_LRO_RING(i)), reg_map->pdma.int_grp);
  		mtk_m32(eth, MTK_RX_DONE_INT(MTK_HW_LRO_RING(i + 1)),
-@@ -3870,19 +3557,17 @@
+@@ -3870,19 +3581,17 @@
  	int i;
  	u32 val;
  
@@ -7505,7 +7428,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  
  	/* invalidate lro rings */
-@@ -4170,13 +3855,16 @@
+@@ -4170,13 +3879,16 @@
  				  u32 *rule_locs)
  {
  	struct mtk_mac *mac = netdev_priv(dev);
@@ -7526,7 +7449,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		}
  	}
  
-@@ -4215,7 +3903,7 @@
+@@ -4215,7 +3927,7 @@
  	for (i = 0; i < MTK_RSS_MAX_INDIRECTION_TABLE; i++)
  		rss_params->indirection_table[i] = i % eth->soc->rss_num;
  
@@ -7535,7 +7458,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		/* Set RSS rings to PSE modes */
  		for (i = 1; i <= MTK_HW_LRO_RING_NUM; i++) {
  			val = mtk_r32(eth, MTK_LRO_CTRL_DW2_CFG(i));
-@@ -4423,7 +4111,7 @@
+@@ -4423,7 +4135,7 @@
  
  	if (!eth->fq_ring.in_sram && eth->fq_ring.scratch_ring) {
  		dma_free_coherent(eth->dma_dev,
@@ -7544,7 +7467,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  				  eth->fq_ring.scratch_ring, eth->fq_ring.phy_scratch_ring);
  		eth->fq_ring.scratch_ring = NULL;
  		eth->fq_ring.phy_scratch_ring = 0;
-@@ -4474,61 +4162,8 @@
+@@ -4474,61 +4186,8 @@
  	eth->netdev[mac->id]->stats.tx_errors++;
  	netif_err(eth, tx_err, dev, "transmit timed out\n");
  
@@ -7607,7 +7530,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static irqreturn_t mtk_handle_irq_rx(int irq, void *priv)
-@@ -4584,43 +4219,6 @@
+@@ -4584,43 +4243,6 @@
  	return IRQ_HANDLED;
  }
  
@@ -7651,7 +7574,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  #ifdef CONFIG_NET_POLL_CONTROLLER
  static void mtk_poll_controller(struct net_device *dev)
  {
-@@ -4629,7 +4227,7 @@
+@@ -4629,7 +4251,7 @@
  
  	mtk_tx_irq_disable(eth, MTK_TX_DONE_INT);
  	mtk_rx_irq_disable(eth, MTK_RX_DONE_INT(0));
@@ -7660,7 +7583,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	mtk_tx_irq_enable(eth, MTK_TX_DONE_INT);
  	mtk_rx_irq_enable(eth, MTK_RX_DONE_INT(0));
  }
-@@ -4658,9 +4256,6 @@
+@@ -4658,9 +4280,6 @@
  			val |= MTK_MUTLI_CNT | MTK_RESV_BUF |
  			       MTK_WCOMP_EN | MTK_DMAD_WR_WDONE |
  			       MTK_CHK_DDONE_EN;
@@ -7670,7 +7593,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		} else {
  			val |= MTK_RX_BT_32DWORDS;
  		}
-@@ -4776,74 +4371,21 @@
+@@ -4776,74 +4395,21 @@
  	return max_mtu;
  }
  
@@ -7755,7 +7678,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	/* we run 2 netdevs on the same dma ring so we only bring it up once */
  	if (!refcount_read(&eth->dma_refcnt)) {
-@@ -4852,27 +4394,40 @@
+@@ -4852,27 +4418,40 @@
  		int i;
  
  		err = mtk_start_dma(eth);
@@ -7806,7 +7729,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  		napi_enable(&eth->tx_napi);
  		napi_enable(&eth->rx_napi[0].napi);
-@@ -4898,21 +4453,14 @@
+@@ -4898,21 +4477,14 @@
  		refcount_inc(&eth->dma_refcnt);
  	}
  
@@ -7835,7 +7758,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	if (mtk_is_netsys_v2_or_greater(eth))
  		return 0;
-@@ -4976,17 +4524,11 @@
+@@ -4976,17 +4548,11 @@
  	struct mtk_eth *eth = mac->hw;
  	int i;
  
@@ -7856,7 +7779,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	/* only shutdown DMA if this is the last user */
  	if (!refcount_dec_and_test(&eth->dma_refcnt))
-@@ -5022,10 +4564,9 @@
+@@ -5022,10 +4588,9 @@
  		mtk_stop_dma(eth, eth->soc->reg_map->qdma.glo_cfg);
  	mtk_stop_dma(eth, eth->soc->reg_map->pdma.glo_cfg);
  
@@ -7869,7 +7792,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	return 0;
  }
-@@ -5145,7 +4686,7 @@
+@@ -5145,7 +4710,7 @@
  		mtk_m32(eth, MTK_PDMA_DELAY_TX_MASK,
  			val << MTK_PDMA_DELAY_TX_PTIME_SHIFT, reg_map->qdma.delay_irq);
  
@@ -7878,7 +7801,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		mtk_m32(eth, MTK_PDMA_DELAY_RX_MASK, val, reg_map->pdma.delay_irq);
  		mtk_w32(eth, val, reg_map->pdma.lro_rx1_dly_int);
  		mtk_w32(eth, val, reg_map->pdma.lro_rx1_dly_int + 0x4);
-@@ -5184,7 +4725,7 @@
+@@ -5184,7 +4749,7 @@
  		mtk_m32(eth, MTK_PDMA_DELAY_RX_MASK,
  			val >> MTK_PDMA_DELAY_TX_PTIME_SHIFT, reg_map->qdma.delay_irq);
  
@@ -7887,7 +7810,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		mtk_m32(eth, MTK_PDMA_DELAY_TX_MASK, val, reg_map->pdma.delay_irq);
  	} else {
  		mtk_w32(eth, val >> MTK_PDMA_DELAY_TX_PTIME_SHIFT,
-@@ -5289,8 +4830,6 @@
+@@ -5289,8 +4854,6 @@
  {
  	u32 val;
  
@@ -7896,7 +7819,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	if (mtk_is_netsys_v2_or_greater(eth))
  		regmap_write(eth->ethsys, ETHSYS_FE_RST_CHK_IDLE_EN, 0);
  
-@@ -5334,8 +4873,6 @@
+@@ -5334,8 +4897,6 @@
  static void mtk_hw_warm_reset(struct mtk_eth *eth)
  {
  	u32 rst_mask, val;
@@ -7905,7 +7828,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	mtk_hw_dump_partial(eth);
  
-@@ -5348,24 +4885,20 @@
+@@ -5348,24 +4909,20 @@
  		return;
  	}
  
@@ -7934,7 +7857,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  
  	regmap_update_bits(eth->ethsys, ETHSYS_RSTCTRL, rst_mask, rst_mask);
-@@ -5426,13 +4959,13 @@
+@@ -5426,13 +4983,13 @@
  {
  	const struct mtk_reg_map *reg_map = eth->soc->reg_map;
  	struct mtk_hw_stats *hw_stats;
@@ -7951,7 +7874,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	bool ret = false;
  	int i;
  
-@@ -5474,6 +5007,27 @@
+@@ -5474,6 +5031,27 @@
  		eth->reset.wdidx[i] = wdidx;
  	}
  
@@ -7979,7 +7902,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	mtk_stats_update(eth);
  
  	/* GDM sanity checks */
-@@ -5487,7 +5041,6 @@
+@@ -5487,7 +5065,6 @@
  		rxgp_cnt = hw_stats->rx_packets;
  		rxfc_cnt = hw_stats->rx_flow_control_packets;
  
@@ -7987,7 +7910,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		iq_hang = !!(mtk_get_iq_sta(eth, PSE_GDM_PORT(i)));
  		oq_hang = !!(mtk_get_oq_sta(eth, PSE_GDM_PORT(i)));
  
-@@ -5496,17 +5049,18 @@
+@@ -5496,17 +5073,18 @@
  
  		/* GMAC Tx */
  		gmac_tx = FIELD_GET(GENMASK(31, 24), mtk_r32(eth, MTK_MAC_FSM(i))) != 1;
@@ -8008,7 +7931,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  		/* GMAC Rx */
  		gmac_rx = FIELD_GET(GENMASK(23, 16), mtk_r32(eth, MTK_MAC_FSM(i))) != 1;
-@@ -5517,11 +5071,11 @@
+@@ -5517,11 +5095,11 @@
  				eth->reset.mac_rx_hang_count[i] = 0;
  				ret = true;
  			}
@@ -8022,7 +7945,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  skip_gmac:
  		/* GDM Tx */
-@@ -5535,7 +5089,9 @@
+@@ -5535,7 +5113,9 @@
  				eth->reset.gdm_tx_hang_count[i] = 0;
  				ret = true;
  			}
@@ -8033,7 +7956,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  			goto out;
  		}
  		eth->reset.gdm_tx_hang_count[i] = 0;
-@@ -5543,10 +5099,8 @@
+@@ -5543,10 +5123,8 @@
  		eth->reset.gdm_txgp_cnt[i] = txgp_cnt;
  		eth->reset.gdm_rxfc_cnt[i] = rxfc_cnt;
  
@@ -8045,7 +7968,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  		/* GDM Rx */
  		gdm_rxfsm = FIELD_GET(GENMASK(7, 0), mtk_r32(eth, MTK_FE_GDM_FSM(i)));
-@@ -5559,6 +5113,8 @@
+@@ -5559,6 +5137,8 @@
  				eth->reset.gdm_rx_hang_count[i] = 0;
  				ret = true;
  			}
@@ -8054,7 +7977,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  			goto out;
  		}
  		eth->reset.gdm_rx_hang_count[i] = 0;
-@@ -5567,17 +5123,11 @@
+@@ -5567,17 +5147,11 @@
  	}
  
  	/* ADMA sanity checks */
@@ -8074,7 +7997,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		if (adidx != eth->reset.adidx[i])
  			adma_hang = false;
  
-@@ -5586,8 +5136,8 @@
+@@ -5586,8 +5160,8 @@
  
  	oq_hang = !!(mtk_get_oq_sta(eth, PSE_ADMA_PORT));
  	cdma_rxfsm = FIELD_GET(GENMASK(27, 16), mtk_r32(eth, MTK_FE_CDM1_FSM));
@@ -8085,7 +8008,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		if (++eth->reset.adma_hang_count > 2) {
  			dev_warn(eth->dev, "detect ADMA Rx hang!\n");
  			eth->reset.event = MTK_FE_STOP_TRAFFIC;
-@@ -5596,27 +5146,12 @@
+@@ -5596,27 +5170,12 @@
  		}
  		goto out;
  	}
@@ -8117,7 +8040,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	return ret;
  }
  
-@@ -5626,18 +5161,20 @@
+@@ -5626,18 +5185,20 @@
  	struct mtk_eth *eth = container_of(del_work, struct mtk_eth,
  					   reset.monitor_work);
  
@@ -8143,7 +8066,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static int mtk_napi_init(struct mtk_eth *eth)
-@@ -5716,7 +5253,7 @@
+@@ -5716,7 +5277,7 @@
  		mtk_hw_reset(eth);
  
  	/* No MT7628/88 support yet */
@@ -8152,7 +8075,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		mtk_mdio_config(eth);
  
  	if (mtk_is_netsys_v3_or_greater(eth)) {
-@@ -5741,28 +5278,10 @@
+@@ -5741,28 +5302,10 @@
  	 * invoked.
  	 */
  	for (i = 0; i < MTK_MAX_DEVS; i++) {
@@ -8182,7 +8105,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  
  	/* Indicates CDM to parse the MTK special tag from CPU
-@@ -5795,14 +5314,6 @@
+@@ -5795,14 +5338,6 @@
  		mtk_w32(eth, MTK_TX_DONE_INT, reg_map->pdma.int_grp);
  		mtk_w32(eth, MTK_RX_DONE_INT(0), reg_map->pdma.int_grp + 4);
  		mtk_w32(eth, 0x21021000, MTK_FE_INT_GRP);
@@ -8197,7 +8120,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  
  	if (mtk_is_netsys_v3_or_greater(eth)) {
-@@ -5924,48 +5435,12 @@
+@@ -5924,48 +5459,12 @@
  	mtk_rx_irq_disable(eth, ~0);
  }
  
@@ -8248,7 +8171,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	if (rcu_access_pointer(eth->prog) &&
  	    length > MTK_PP_MAX_BUF_SIZE) {
-@@ -5973,18 +5448,20 @@
+@@ -5973,18 +5472,20 @@
  		return -EINVAL;
  	}
  
@@ -8279,7 +8202,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	return 0;
  }
-@@ -5994,10 +5471,6 @@
+@@ -5994,10 +5495,6 @@
  	struct mtk_mac *mac = netdev_priv(dev);
  
  	switch (cmd) {
@@ -8290,7 +8213,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	case SIOCGMIIPHY:
  	case SIOCGMIIREG:
  	case SIOCSMIIREG:
-@@ -6009,6 +5482,12 @@
+@@ -6009,6 +5506,12 @@
  	return -EOPNOTSUPP;
  }
  
@@ -8303,7 +8226,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  static void mt7988_esw_iomap(struct mtk_eth *eth)
  {
  	struct device_node *np;
-@@ -6048,7 +5527,7 @@
+@@ -6048,7 +5551,7 @@
  	__raw_writel(val, eth->esw_base + MT753X_PMCR_P(6));
  }
  
@@ -8312,7 +8235,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  {
  	const struct mtk_reg_map *reg_map = eth->soc->reg_map;
  	struct mtk_qdma_params *params = &eth->qdma_params;
-@@ -6072,7 +5551,7 @@
+@@ -6072,7 +5575,7 @@
  			mtk_r32(eth, reg_map->qdma.tx_sch_rate + 0x4);
  }
  
@@ -8321,7 +8244,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  {
  	const struct mtk_reg_map *reg_map = eth->soc->reg_map;
  	struct mtk_qdma_params *params = &eth->qdma_params;
-@@ -6094,12 +5573,6 @@
+@@ -6094,12 +5597,6 @@
  	if (mtk_is_netsys_v2_or_greater(eth))
  		mtk_w32(eth, params->tx_sch[1],
  			reg_map->qdma.tx_sch_rate + 0x4);
@@ -8334,7 +8257,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static void mtk_prepare_for_reset(struct mtk_eth *eth)
-@@ -6143,24 +5616,11 @@
+@@ -6143,24 +5640,11 @@
  	}
  }
  
@@ -8359,7 +8282,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	rtnl_lock();
  	if (test_bit(MTK_STOPPING, &eth->state)) {
-@@ -6173,7 +5633,6 @@
+@@ -6173,7 +5657,6 @@
  
  	mtk_save_qdma_cfg(eth);
  	mtk_prepare_for_reset(eth);
@@ -8367,7 +8290,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	for (i = 0; i < MTK_MAX_DEVS; i++) {
  		if (!eth->netdev[i])
  			continue;
-@@ -6189,20 +5648,14 @@
+@@ -6189,20 +5672,14 @@
  		rtnl_unlock();
  		if (mtk_wifi_num > 0) {
  			pr_info("waiting event from wifi\n");
@@ -8390,7 +8313,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  				mtk_stop_fail = 0;
  			}
  		}
-@@ -6211,9 +5664,7 @@
+@@ -6211,9 +5688,7 @@
  		rtnl_lock();
  		break;
  	}
@@ -8401,7 +8324,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	/* Run again reset preliminary configuration in order to avoid any
  	 * possible race during FE reset since it can run releasing RTNL lock.
  	 */
-@@ -6262,9 +5713,6 @@
+@@ -6262,9 +5737,6 @@
  			mt7988_esw_force_link(eth, true);
  	}
  
@@ -8411,7 +8334,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	for (i = 0; i < MTK_MAX_DEVS; i++) {
  		if (!eth->netdev[i])
  			continue;
-@@ -6278,14 +5726,10 @@
+@@ -6278,14 +5750,10 @@
  			call_netdevice_notifiers(MTK_FE_RESET_DONE,
  						 eth->netdev[i]);
  
@@ -8428,7 +8351,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  				rtnl_lock();
  			}
  		}
-@@ -6293,20 +5737,12 @@
+@@ -6293,20 +5761,12 @@
  					 eth->netdev[i]);
  		break;
  	}
@@ -8449,7 +8372,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static void mtk_napi_del(struct mtk_eth *eth)
-@@ -6327,15 +5763,43 @@
+@@ -6327,15 +5787,43 @@
  	}
  }
  
@@ -8498,7 +8421,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	for (i = 0; i < ARRAY_SIZE(eth->dsa_meta); i++) {
  		if (!eth->dsa_meta[i])
-@@ -6355,8 +5819,7 @@
+@@ -6355,8 +5843,7 @@
  		if (!eth->netdev[i])
  			continue;
  		mac = netdev_priv(eth->netdev[i]);
@@ -8508,7 +8431,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  		if (eth->netdev[i]->reg_state != NETREG_REGISTERED)
  			continue;
-@@ -6375,30 +5838,13 @@
+@@ -6375,30 +5862,13 @@
  		mtk_pcs_lynxi_destroy(eth->sgmii_pcs[i]);
  }
  
@@ -8543,7 +8466,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	return 0;
  }
-@@ -6433,8 +5879,6 @@
+@@ -6433,8 +5903,6 @@
  	strscpy(info->driver, mac->hw->dev->driver->name, sizeof(info->driver));
  	strscpy(info->bus_info, dev_name(mac->hw->dev), sizeof(info->bus_info));
  	info->n_stats = ARRAY_SIZE(mtk_ethtool_stats);
@@ -8552,7 +8475,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static u32 mtk_get_msglevel(struct net_device *dev)
-@@ -6475,12 +5919,6 @@
+@@ -6475,12 +5943,6 @@
  		for (i = 0; i < ARRAY_SIZE(mtk_ethtool_stats); i++) {
  			memcpy(data, mtk_ethtool_stats[i].str, ETH_GSTRING_LEN);
  			data += ETH_GSTRING_LEN;
@@ -8565,7 +8488,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		}
  		if (mtk_page_pool_enabled(mac->hw))
  			page_pool_ethtool_stats_get_strings(data);
-@@ -6498,8 +5936,6 @@
+@@ -6498,8 +5960,6 @@
  		int count = ARRAY_SIZE(mtk_ethtool_stats);
  		struct mtk_mac *mac = netdev_priv(dev);
  
@@ -8574,7 +8497,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		if (mtk_page_pool_enabled(mac->hw))
  			count += page_pool_ethtool_stats_get_count();
  		return count;
-@@ -6554,32 +5990,28 @@
+@@ -6554,32 +6014,28 @@
  
  		for (i = 0; i < ARRAY_SIZE(mtk_ethtool_stats); i++)
  			*data_dst++ = *(data_src + mtk_ethtool_stats[i].offset);
@@ -8618,7 +8541,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	case ETHTOOL_GRXCLSRLCNT:
  		if (dev->hw_features & NETIF_F_LRO) {
  			struct mtk_mac *mac = netdev_priv(dev);
-@@ -6638,87 +6070,13 @@
+@@ -6638,87 +6094,13 @@
  	return phylink_ethtool_set_pauseparam(mac->phylink, pause);
  }
  
@@ -8706,7 +8629,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	return MTK_RSS_MAX_INDIRECTION_TABLE;
  }
  
-@@ -6782,15 +6140,52 @@
+@@ -6782,15 +6164,52 @@
  	return 0;
  }
  
@@ -8763,7 +8686,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	if (netdev_uses_dsa(dev))
  		queue = skb_get_queue_mapping(skb) + 3;
-@@ -6817,14 +6212,12 @@
+@@ -6817,14 +6236,12 @@
  	.get_ethtool_stats	= mtk_get_ethtool_stats,
  	.get_pauseparam		= mtk_get_pauseparam,
  	.set_pauseparam		= mtk_set_pauseparam,
@@ -8778,7 +8701,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	.get_eee		= mtk_get_eee,
  	.set_eee		= mtk_set_eee,
  };
-@@ -6852,128 +6245,116 @@
+@@ -6852,128 +6269,116 @@
  	.ndo_select_queue	= mtk_select_queue,
  };
  
@@ -8981,7 +8904,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	if (!mux)
  		return;
  
-@@ -6985,6 +6366,13 @@
+@@ -6985,6 +6390,13 @@
  	if (!IS_ERR_OR_NULL(mux->chan_sel_gpio))
  		gpiod_put(mux->chan_sel_gpio);
  
@@ -8995,7 +8918,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	kfree(mux);
  	eth->mux[id] = NULL;
  }
-@@ -6992,7 +6380,6 @@
+@@ -6992,7 +6404,6 @@
  static void mtk_release_all_muxes(struct mtk_eth *eth)
  {
  	int i;
@@ -9003,7 +8926,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	for (i = 0; i < MTK_MAX_DEVS; i++)
  		mtk_release_mux(eth, i);
  }
-@@ -7006,28 +6393,38 @@
+@@ -7006,28 +6417,38 @@
  	int err;
  
  	if (!_id) {
@@ -9048,7 +8971,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		err = PTR_ERR(mux->mod_def0_gpio);
  		goto err_free_mux;
  	}
-@@ -7036,41 +6433,38 @@
+@@ -7036,41 +6457,38 @@
  				"chan-sel", 0, GPIOD_OUT_LOW, "?");
  
  	if (IS_ERR(mux->chan_sel_gpio)) {
@@ -9111,7 +9034,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	return err;
  }
  
-@@ -7111,32 +6505,18 @@
+@@ -7111,32 +6529,18 @@
  	}
  	mac = netdev_priv(eth->netdev[id]);
  	eth->mac[id] = mac;
@@ -9148,7 +9071,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  			goto free_netdev;
  		}
  	}
-@@ -7144,13 +6524,12 @@
+@@ -7144,13 +6548,12 @@
  	pcs_np = of_parse_phandle(mac->of_node, "pcs-handle", 1);
  	if (pcs_np) {
  		mac->usxgmii_pcs = mtk_usxgmii_pcs_get(eth->dev, pcs_np);
@@ -9166,7 +9089,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  			goto free_netdev;
  		}
  	}
-@@ -7189,6 +6568,8 @@
+@@ -7189,6 +6592,8 @@
  	/* mac config is not set */
  	mac->interface = PHY_INTERFACE_MODE_NA;
  	mac->speed = SPEED_UNKNOWN;
@@ -9175,7 +9098,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	mac->phylink_config.dev = &eth->netdev[id]->dev;
  	mac->phylink_config.type = PHYLINK_NETDEV;
-@@ -7264,6 +6645,7 @@
+@@ -7264,6 +6669,7 @@
  	}
  
  	mac->phylink = phylink;
@@ -9183,7 +9106,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	SET_NETDEV_DEV(eth->netdev[id], eth->dev);
  	eth->netdev[id]->watchdog_timeo = 5 * HZ;
-@@ -7279,14 +6661,15 @@
+@@ -7279,14 +6685,15 @@
  	eth->netdev[id]->features |= eth->soc->hw_features;
  	eth->netdev[id]->ethtool_ops = &mtk_ethtool_ops;
  
@@ -9203,7 +9126,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  
  	if (mtk_page_pool_enabled(eth))
-@@ -7298,7 +6681,7 @@
+@@ -7298,7 +6705,7 @@
  	return 0;
  
  free_netdev:
@@ -9212,7 +9135,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	return err;
  }
  
-@@ -7388,6 +6771,19 @@
+@@ -7388,6 +6795,19 @@
  	return 0;
  }
  
@@ -9232,7 +9155,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  static int mtk_probe(struct platform_device *pdev)
  {
  	struct resource *res = NULL, *res_sram;
-@@ -7515,9 +6911,9 @@
+@@ -7515,9 +6935,9 @@
  					err = -EINVAL;
  					goto err_destroy_sgmii;
  				}
@@ -9244,7 +9167,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  			}
  		}
  	}
-@@ -7543,10 +6939,25 @@
+@@ -7543,10 +6963,25 @@
  		}
  	}
  
@@ -9274,7 +9197,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	for (i = 0; i < ARRAY_SIZE(eth->clks); i++) {
  		eth->clks[i] = devm_clk_get(eth->dev,
  					    mtk_clks_source_name[i]);
-@@ -7567,7 +6978,6 @@
+@@ -7567,7 +7002,6 @@
  
  	eth->msg_enable = netif_msg_init(mtk_msg_level, MTK_DEFAULT_MSG_ENABLE);
  	INIT_WORK(&eth->pending_work, mtk_pending_work);
@@ -9282,7 +9205,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	err = mtk_hw_init(eth, false);
  	if (err)
-@@ -7586,7 +6996,7 @@
+@@ -7586,7 +7020,7 @@
  		err = mtk_add_mac(eth, mac_np);
  		if (err) {
  			of_node_put(mac_np);
@@ -9291,7 +9214,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		}
  	}
  
-@@ -7596,7 +7006,7 @@
+@@ -7596,7 +7030,7 @@
  
  		err = mtk_mac_assign_address(eth, i, true);
  		if (err)
@@ -9300,7 +9223,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  
  	for (i = 0; i < MTK_MAX_DEVS; i++) {
-@@ -7605,7 +7015,7 @@
+@@ -7605,7 +7039,7 @@
  
  		err = mtk_mac_assign_address(eth, i, false);
  		if (err)
@@ -9309,7 +9232,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  
  	err = mtk_napi_init(eth);
-@@ -7613,23 +7023,17 @@
+@@ -7613,23 +7047,17 @@
  		goto err_free_dev;
  
  	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SHARED_INT)) {
@@ -9335,7 +9258,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  			err = devm_request_irq(eth->dev, eth->irq_pdma[0],
  					       mtk_handle_irq_rx, IRQF_SHARED,
  					       dev_name(eth->dev), &eth->rx_napi[0]);
-@@ -7660,7 +7064,7 @@
+@@ -7660,7 +7088,7 @@
  				}
  			}
  		} else {
@@ -9344,7 +9267,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  					       mtk_handle_irq_rx, 0,
  					       dev_name(eth->dev), &eth->rx_napi[0]);
  			if (err)
-@@ -7688,11 +7092,13 @@
+@@ -7688,11 +7116,13 @@
  				continue;
  
  			err = mtk_add_mux(eth, child);
@@ -9363,7 +9286,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  
  #if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
-@@ -7710,19 +7116,14 @@
+@@ -7710,19 +7140,14 @@
  				err = -ENOMEM;
  				goto err_deinit_ppe;
  			}
@@ -9389,7 +9312,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	/* we run 2 devices on the same DMA ring so we need a dummy device
  	 * for NAPI to work. Allocate it before registering the netdevs so a
-@@ -7734,26 +7135,32 @@
+@@ -7734,26 +7159,32 @@
  	eth->dummy_dev = alloc_netdev_dummy(0);
  	if (!eth->dummy_dev) {
  		err = -ENOMEM;
@@ -9428,7 +9351,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  #if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
  	/* Keep PPE feedback available to WED with every MAC down. */
-@@ -7772,49 +7179,44 @@
+@@ -7772,49 +7203,44 @@
  		} else
  			netif_info(eth, probe, eth->netdev[i],
  				   "mediatek frame engine at 0x%08lx, irq %d\n",
@@ -9499,7 +9422,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	mtk_hw_deinit(eth);
  err_wed_exit:
  	mtk_wed_exit();
-@@ -7827,49 +7229,43 @@
+@@ -7827,49 +7253,43 @@
  static void mtk_remove(struct platform_device *pdev)
  {
  	struct mtk_eth *eth = platform_get_drvdata(pdev);
@@ -9571,7 +9494,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  static const struct mtk_soc_data mt2701_data = {
  	.reg_map = &mtk_reg_map,
-@@ -7880,14 +7276,14 @@
+@@ -7880,14 +7300,14 @@
  	.version = 1,
  	.rss_num = 0,
  	.tx = {
@@ -9588,7 +9511,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		.dma_l4_valid = RX_DMA_L4_VALID,
  		.dma_size = MTK_DMA_SIZE(512),
  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
-@@ -7908,14 +7304,14 @@
+@@ -7908,14 +7328,14 @@
  	.foe_entry_size = MTK_FOE_ENTRY_V1_SIZE,
  	.rss_num = 0,
  	.tx = {
@@ -9605,7 +9528,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		.dma_l4_valid = RX_DMA_L4_VALID,
  		.dma_size = MTK_DMA_SIZE(512),
  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
-@@ -7938,14 +7334,14 @@
+@@ -7938,14 +7358,14 @@
  	.foe_entry_size = MTK_FOE_ENTRY_V1_SIZE,
  	.rss_num = 0,
  	.tx = {
@@ -9622,7 +9545,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		.dma_l4_valid = RX_DMA_L4_VALID,
  		.dma_size = MTK_DMA_SIZE(512),
  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
-@@ -7967,16 +7363,16 @@
+@@ -7967,16 +7387,16 @@
  	.disable_pll_modes = true,
  	.rss_num = 0,
  	.tx = {
@@ -9642,7 +9565,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
  		.dma_len_offset = 16,
  	},
-@@ -7993,16 +7389,16 @@
+@@ -7993,16 +7413,16 @@
  	.version = 1,
  	.rss_num = 0,
  	.tx = {
@@ -9662,7 +9585,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
  		.dma_len_offset = 16,
  	},
-@@ -8023,18 +7419,18 @@
+@@ -8023,18 +7443,18 @@
  	.foe_entry_size = MTK_FOE_ENTRY_V2_SIZE,
  	.rss_num = 4,
  	.tx = {
@@ -9684,7 +9607,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	},
  };
  
-@@ -8053,18 +7449,18 @@
+@@ -8053,18 +7473,18 @@
  	.foe_entry_size = MTK_FOE_ENTRY_V2_SIZE,
  	.rss_num = 4,
  	.tx = {
@@ -9707,7 +9630,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	},
  };
  
-@@ -8076,21 +7472,21 @@
+@@ -8076,21 +7496,21 @@
  	.required_clks = MT7987_CLKS_BITMAP,
  	.required_pctl = false,
  	.version = 3,
@@ -9732,7 +9655,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		.dma_l4_valid = RX_DMA_L4_VALID_V2,
  		.dma_max_len = MTK_TX_DMA_BUF_LEN_V2,
  		.dma_len_offset = 8,
-@@ -8113,18 +7509,18 @@
+@@ -8113,18 +7533,18 @@
  	.foe_entry_size = MTK_FOE_ENTRY_V3_SIZE,
  	.rss_num = 4,
  	.tx = {
@@ -9755,7 +9678,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	},
  };
  
-@@ -8137,17 +7533,17 @@
+@@ -8137,17 +7557,17 @@
  	.version = 1,
  	.rss_num = 0,
  	.tx = {
@@ -9776,7 +9699,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	},
  };
  
-@@ -8168,7 +7564,7 @@
+@@ -8168,7 +7588,7 @@
  
  static struct platform_driver mtk_driver = {
  	.probe = mtk_probe,
@@ -27092,7 +27015,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
 +#endif
 --- a/drivers/net/ethernet/mediatek/mtk_ppe.h
 +++ b/drivers/net/ethernet/mediatek/mtk_ppe.h
-@@ -3,14 +3,13 @@
+@@ -3,14 +3,14 @@
  
  #ifndef __MTK_PPE_H
  #define __MTK_PPE_H
@@ -27105,11 +27028,11 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
 -#include "mtk_eth_soc.h"
 -
--#define MTK_PPE_EXCEPTION_TAG		0x99
+ #define MTK_PPE_EXCEPTION_TAG		0x99
  #define MTK_PPE_ENTRIES_SHIFT		4
  #define MTK_PPE_ENTRIES			(1024 << MTK_PPE_ENTRIES_SHIFT)
  #define MTK_PPE_HASH_MASK		(MTK_PPE_ENTRIES - 1)
-@@ -45,19 +44,14 @@
+@@ -45,19 +45,14 @@
  #define MTK_FOE_IB1_BIND_TTL_V2		BIT(22)
  #define MTK_FOE_IB1_PACKET_TYPE_V2	GENMASK(27, 23)
  
@@ -27129,7 +27052,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  };
  
  #define MTK_FOE_IB2_QID			GENMASK(3, 0)
-@@ -107,20 +101,9 @@
+@@ -107,20 +102,9 @@
  
  #define MTK_FOE_UDF_KEEP_ECN		BIT(9)
  #define MTK_FOE_UDF_KEEP_DSCP		BIT(10)
@@ -27152,7 +27075,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  enum {
  	MTK_FOE_STATE_INVALID,
-@@ -198,20 +181,16 @@
+@@ -198,20 +182,16 @@
  	struct mtk_foe_mac_info l2;
  };
  
@@ -27177,7 +27100,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	u32 ib2;
  
-@@ -338,6 +317,10 @@
+@@ -338,6 +318,10 @@
  	unsigned long cookie;
  	u64 prev_packets, prev_bytes;
  	u64 packets, bytes;
@@ -27188,7 +27111,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  };
  
  struct mtk_mib_entry {
-@@ -354,17 +337,6 @@
+@@ -354,17 +338,6 @@
  	u64	packets;
  };
  
@@ -27206,7 +27129,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  struct mtk_ppe {
  	struct mtk_eth *eth;
  	struct device *dev;
-@@ -373,7 +345,6 @@
+@@ -373,7 +346,6 @@
  	int version;
  	char dirname[5];
  	bool accounting;
@@ -27214,7 +27137,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	void *foe_table;
  	dma_addr_t foe_phys;
-@@ -383,6 +354,9 @@
+@@ -383,6 +355,9 @@
  
  	u16 foe_check_time[MTK_PPE_ENTRIES];
  	struct hlist_head *foe_flow;
@@ -27224,7 +27147,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	struct rhashtable l2_flows;
  
-@@ -394,6 +368,8 @@
+@@ -394,6 +369,8 @@
  struct mtk_ppe *mtk_ppe_init(struct mtk_eth *eth, void __iomem *base, int index);
  
  void mtk_ppe_deinit(struct mtk_eth *eth);
@@ -27233,7 +27156,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  void mtk_ppe_update_mtu(struct mtk_ppe *ppe, int mtu);
  void mtk_ppe_start(struct mtk_ppe *ppe);
  int mtk_ppe_stop(struct mtk_ppe *ppe);
-@@ -436,19 +412,13 @@
+@@ -436,19 +413,13 @@
  				 __be32 *src_addr, __be16 src_port,
  				 __be32 *dest_addr, __be16 dest_port);
  int mtk_foe_entry_set_dsa(struct mtk_eth *eth, struct mtk_foe_entry *entry,
@@ -27254,7 +27177,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  int mtk_foe_entry_set_wdma(struct mtk_eth *eth, struct mtk_foe_entry *entry,
  			   int wdma_idx, int txq, int bss, int wcid,
  			   int tid, bool amsdu_en);
-@@ -463,7 +433,11 @@
+@@ -463,7 +434,11 @@
  int mtk_flow_entry_match_len(struct mtk_eth *eth, struct mtk_foe_entry *entry);
  bool mtk_flow_entry_match(struct mtk_eth *eth, struct mtk_flow_entry *entry,
  			  struct mtk_foe_entry *data, int len);
@@ -27790,20 +27713,10 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	return dp->index;
  #else
-@@ -202,70 +196,50 @@
+@@ -212,60 +206,50 @@
  #endif
  }
  
--/* struct nf_conn::mark only exists with CONFIG_NF_CONNTRACK_MARK */
--static inline u32 mtk_flow_get_ct_mark(const struct nf_conn *ct)
--{
--#if IS_ENABLED(CONFIG_NF_CONNTRACK_MARK)
--	return READ_ONCE(ct->mark);
--#else
--	return 0;
--#endif
--}
--
 -static void
 -mtk_foe_to_ct_tuple(struct mtk_eth *eth, struct mtk_foe_entry *foe,
 -		    struct nf_conntrack_tuple *tuple)
@@ -27903,7 +27816,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static bool
-@@ -280,7 +254,7 @@
+@@ -280,7 +264,7 @@
  	if (!ct)
  		return false;
  
@@ -27912,7 +27825,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	if (dir < 0 || dir >= IP_CT_DIR_MAX)
  		return false;
  
-@@ -311,13 +285,14 @@
+@@ -311,13 +295,14 @@
  			   struct flow_cls_offload *f, const u8 *dest_mac,
  			   int *wed_index, int dscp)
  {
@@ -27929,7 +27842,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	if (mtk_flow_get_wdma_info(odev, dest_mac, &info) == 0) {
  		mtk_foe_entry_set_wdma(eth, foe, info.wdma_idx, info.queue,
  				       info.bss, info.wcid, info.tid, info.amsdu);
-@@ -342,19 +317,22 @@
+@@ -342,19 +327,22 @@
  		goto out;
  	}
  
@@ -27959,13 +27872,10 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		queue = 3 + dsa_port;
  	} else {
  		queue = (pse_port == PSE_GDM3_PORT) ? 2 : pse_port - 1;
-@@ -362,16 +340,12 @@
+@@ -365,13 +353,7 @@
+ 		ct_mark = mtk_flow_get_ct_mark(ct);
+ 	}
  
- 	if (f->flow && f->flow->ct) {
- 		ct = f->flow->ct;
--		ct_mark = mtk_flow_get_ct_mark(ct);
--	}
--
 -	/* Prevent the L4S packet enter QDMA repeatedly */
 -	if (eth->l4s_toggle && mtk_dev_is_wireless(idev)) {
 -		/* Set the original destination port to tops entry */
@@ -27973,16 +27883,11 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
 -		pse_port = PSE_TDMA_PORT;
 -	} else if ((eth->qos_toggle == 2 || eth->qos_toggle == 3) &&
 -		   mtk_ppe_check_pppq_path(eth, idev, odev, dsa_port)) {
-+#ifdef CONFIG_NF_CONNTRACK_MARK
-+		ct_mark = READ_ONCE(ct->mark);
-+#endif
-+	}
-+
 +	if ((eth->qos_toggle == 2 || eth->qos_toggle == 3) && mtk_ppe_check_pppq_path(mac, idev, dsa_port)) {
  		if ((dsa_port >= 0) && ct && nf_ct_protonum(ct) == IPPROTO_TCP) {
  			/* Dispatch the IPv4/IPv6 TCP Ack packets to the high-priority
  			 * queue, assuming they are less than 64 bytes.
-@@ -399,141 +373,9 @@
+@@ -399,141 +381,9 @@
  
  out:
  	mtk_foe_entry_set_pse_port(eth, foe, pse_port);
@@ -28125,7 +28030,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  }
  
  static int
-@@ -544,23 +386,18 @@
+@@ -544,23 +394,22 @@
  	struct net_device *idev = NULL, *odev = NULL;
  	struct flow_action_entry *act;
  	struct mtk_flow_data data = {};
@@ -28143,14 +28048,14 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  	if (rhashtable_lookup(&eth->flow_table, &f->cookie, mtk_flow_ht_params))
  		return -EEXIST;
--
--	if (f->flow && f->flow->ct &&
--	    mtk_flow_get_ct_mark(f->flow->ct) == MTK_PPE_EXCEPTION_TAG)
--		return -EOPNOTSUPP;
+ 
+ 	if (f->flow && f->flow->ct &&
+ 	    mtk_flow_get_ct_mark(f->flow->ct) == MTK_PPE_EXCEPTION_TAG)
+ 		return -EOPNOTSUPP;
  
  	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META)) {
  		struct flow_match_meta match;
-@@ -568,8 +405,7 @@
+@@ -568,8 +417,7 @@
  		flow_rule_match_meta(rule, &match);
  		if (mtk_is_netsys_v2_or_greater(eth)) {
  			idev = __dev_get_by_index(&init_net, match.key->ingress_ifindex);
@@ -28160,7 +28065,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  				struct mtk_mac *mac = netdev_priv(idev);
  
  				if (WARN_ON(mac->ppe_idx >= eth->soc->ppe_num))
-@@ -587,10 +423,6 @@
+@@ -587,10 +435,6 @@
  
  		flow_rule_match_control(rule, &match);
  		addr_type = match.key->addr_type;
@@ -28171,7 +28076,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	} else {
  		return -EOPNOTSUPP;
  	}
-@@ -609,7 +441,6 @@
+@@ -609,7 +453,6 @@
  
  		flow_rule_match_ip(rule, &match);
  		dscp = match.key->tos;
@@ -28179,7 +28084,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	}
  
  	switch (addr_type) {
-@@ -657,6 +488,14 @@
+@@ -657,6 +500,14 @@
  		case FLOW_ACTION_REDIRECT:
  			odev = act->dev;
  			break;
@@ -28194,7 +28099,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		case FLOW_ACTION_CSUM:
  			break;
  		case FLOW_ACTION_VLAN_PUSH:
-@@ -678,64 +517,20 @@
+@@ -678,64 +529,20 @@
  			data.pppoe.sid = act->pppoe.sid;
  			data.pppoe.num++;
  			break;
@@ -28268,7 +28173,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	if (!is_valid_ether_addr(data.eth.h_source) ||
  	    !is_valid_ether_addr(data.eth.h_dest))
  		return -EINVAL;
-@@ -758,37 +553,11 @@
+@@ -758,37 +565,11 @@
  		return -EOPNOTSUPP;
  	}
  
@@ -28306,7 +28211,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  		data.v4.src_addr = addrs.key->src;
  		data.v4.dst_addr = addrs.key->dst;
  
-@@ -799,25 +568,6 @@
+@@ -799,25 +580,6 @@
  		struct flow_match_ipv6_addrs addrs;
  
  		flow_rule_match_ipv6_addrs(rule, &addrs);
@@ -28332,7 +28237,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  
  		data.v6.src_addr = addrs.key->src;
  		data.v6.dst_addr = addrs.key->dst;
-@@ -857,6 +607,15 @@
+@@ -857,6 +619,15 @@
  			return err;
  	}
  
@@ -28348,7 +28253,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	err = mtk_flow_set_output_device(eth, &foe, idev, odev, f,
  					 data.eth.h_dest, &wed_index, dscp);
  	if (err)
-@@ -865,32 +624,22 @@
+@@ -865,32 +636,22 @@
  	if (wed_index >= 0 && (err = mtk_wed_flow_add(wed_index)) < 0)
  		return err;
  
@@ -28393,7 +28298,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	entry->cookie = f->cookie;
  	memcpy(&entry->data, &foe, sizeof(entry->data));
  	entry->wed_index = wed_index;
-@@ -926,7 +675,17 @@
+@@ -926,7 +687,17 @@
  	if (!entry)
  		return -ENOENT;
  
@@ -28412,7 +28317,7 @@ Preserve the 6.12 core; adapt MTK board, network and tunnel interfaces.
  	rhashtable_remove_fast(&eth->flow_table, &entry->node,
  			       mtk_flow_ht_params);
  	if (entry->wed_index >= 0)
-@@ -1065,7 +824,9 @@
+@@ -1065,7 +836,9 @@
  	}
  }
  

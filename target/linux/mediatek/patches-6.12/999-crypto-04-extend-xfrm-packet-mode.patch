@@ -63,7 +63,7 @@ v1: Extend XFRM packet mode for hardware offload support
  static int xfrm_output2(struct net *net, struct sock *sk, struct sk_buff *skb)
  {
  	return xfrm_output_resume(sk, skb, 1);
-@@ -763,18 +729,16 @@ int xfrm_output(struct sock *sk, struct
+@@ -763,18 +731,16 @@ int xfrm_output(struct sock *sk, struct
  			return -EHOSTUNREACH;
  		}
 
