@@ -158,6 +158,22 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  #endif
  
  #endif /* ERR_RECOVERY */
+--- a/mt_wifi/hw_ctrl/hwifi_main.c
++++ b/mt_wifi/hw_ctrl/hwifi_main.c
+@@ -371,8 +371,12 @@
+ 
+ 	MTWF_DBG(ad, DBG_CAT_INTF, CATINTF_UP, DBG_LVL_NOTICE, "\n");
+ 
+-	if (hwifi_get_inf_num(ad) == 0)
++	if (hwifi_get_inf_num(ad) == 0) {
++#ifdef ERR_RECOVERY
++		ser_reset_expired_l1(ad);
++#endif
+ 		HwCmdThreadInit(ad->physical_dev);
++	}
+ 
+ 
+ 	mac_dev->ops->set_fw_mode(&mac_dev->hw, WM_CPU, ph_dev->TestModeEn);
 --- a/mt_wifi/hw_ctrl/ser_mngr/ser_mngr.c
 +++ b/mt_wifi/hw_ctrl/ser_mngr/ser_mngr.c
 @@ -89,7 +89,6 @@
@@ -168,7 +184,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  	struct ser_ctrl_t *_ser_ctrl = &ser_ctrl;
  	NDIS_SPIN_LOCK *lock = &_ser_ctrl->event_q_lock;
  	unsigned long flags;
-@@ -103,23 +102,137 @@
+@@ -103,23 +102,143 @@
  	if (ser_func_state != RTMP_TASK_STAT_RUNNING)
  		return NDIS_STATUS_FAILURE;
  
@@ -259,6 +275,12 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
 +			if (cb->ser_level != SER_LV_1_0 || cb->chip_id != chip_id ||
 +			    cb->hw_id != hw_id)
 +				continue;
++			if ((event & SER_DMA_RETRY_EVENT) &&
++			    (cb->ser_state != SER_LV_1_0_STATE_STOP_PDMA0 ||
++			     !READ_ONCE(cb->ser_timer.Valid) ||
++			     !READ_ONCE(cb->ser_timer.Repeat) ||
++			     READ_ONCE(cb->dma_retry) != ((event >> 16) & 3U)))
++				break;
 +			if (cb->reserved_event && cb->reserved_event != event)
 +				break;
 +			cb->reserved_event = event;
@@ -313,7 +335,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  }
  
  static struct ser_event_cb_t *ser_event_deq(
-@@ -212,6 +325,16 @@
+@@ -212,6 +331,16 @@
  			event_cb->chip_id, event_cb->hw_id, event_cb->ser_level);
  
  		RTMP_SPIN_LOCK_IRQSAVE(lock, &flags);
@@ -330,7 +352,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  		ser_cb_new->chip_id = event_cb->chip_id;
  		ser_cb_new->ser_level = event_cb->ser_level;
  		ser_cb_new->ser_state = ser_get_first_state(event_cb->ser_level);
-@@ -238,6 +361,46 @@
+@@ -238,6 +367,46 @@
  		"ser_cb_num=%d\n", ser_cb_num);
  }
  
@@ -377,7 +399,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  static void ser_free_ser_cb(
  	struct ser_ctrl_t *_ser_ctrl)
  {
-@@ -245,13 +408,17 @@
+@@ -245,13 +414,17 @@
  	unsigned long flags;
  	struct ser_cb_t *ser_cb = NULL;
  
@@ -397,7 +419,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  }
  
  UINT8 ser_get_ser_state(
-@@ -279,6 +446,10 @@
+@@ -279,6 +452,10 @@
  
  	RTMP_SPIN_LOCK_IRQSAVE(lock, &flags);
  	ser_cb->ser_state = ser_state;
@@ -408,7 +430,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  	RTMP_SPIN_UNLOCK_IRQRESTORE(lock, &flags);
  }
  
-@@ -295,10 +466,18 @@
+@@ -295,10 +472,18 @@
  	struct _RTMP_ADAPTER *pAd2 = NULL;
  #endif
  
@@ -428,7 +450,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  		MTWF_DBG(NULL, DBG_CAT_HW, CATHW_SER, DBG_LVL_ERROR,
  			"pAd_num is 0 or main_pAd is NULL\n");
  		return;
-@@ -307,15 +486,37 @@
+@@ -307,15 +492,37 @@
  	if (ack_event > BIT(10)) {
  #ifdef MTK_FE_RESET_RECOVER
  		pAd2 = ser_get_fe_pAd_by_mainpAd(main_pAd);
@@ -470,7 +492,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  		rtnl_unlock();
  #endif
  	} else {
-@@ -348,7 +549,8 @@
+@@ -348,7 +555,8 @@
  	/* get ser state from ser_cb */
  	RTMP_SPIN_LOCK_IRQSAVE(lock, &flags);
  	DlListForEach(ser_cb, &_ser_ctrl->ser_cb_list, struct ser_cb_t, list) {
@@ -480,7 +502,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  			found = 1;
  			ser_state = ser_cb->ser_state;
  			break;
-@@ -549,15 +751,15 @@
+@@ -549,15 +757,15 @@
  {
  	int pAd_num = 0;
  
@@ -499,7 +521,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  	return pAd_num;
  }
  
-@@ -619,7 +821,8 @@
+@@ -619,7 +827,8 @@
  	unsigned long flags;
  
  	struct ser_cb_t *ser_cb = NULL;
@@ -509,7 +531,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  	UINT8 found = 0;
  	UINT32 chip_id = 0;
  	UINT32 hw_id = 0;
-@@ -636,20 +839,21 @@
+@@ -636,20 +845,21 @@
  		return;
  	}
  
@@ -535,7 +557,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  		return;
  	}
  
-@@ -661,38 +865,38 @@
+@@ -661,38 +871,45 @@
  			PVOID SystemSpecific2, PVOID SystemSpecific3)
  {
 -	struct _RTMP_ADAPTER *ad = (struct _RTMP_ADAPTER *)FunctionContext;
@@ -580,15 +602,22 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
 -			last_t0 =  ser_cb->ser_times[0];
 +	retry = READ_ONCE(ser_cb->dma_retry);
 +	if (retry) {
-+		/* The worker looks up current adapters. No cached pointers,
-+		 * MMIO, or DMA operations from timer context.
++		/* Values above the wire retry tag count 5 s ticks. Never
++		 * overwrite an abort, or enqueue a countdown as a DMA event.
 +		 */
++		if (state != SER_LV_1_0_STATE_STOP_PDMA0 ||
++		    retry > SER_DMA_RETRY_LIMIT + SER_DMA_BACKOFF_TICKS)
++			return;
++		if (retry > SER_DMA_RETRY_LIMIT) {
++			if (cmpxchg(&ser_cb->dma_retry, retry, retry - 1) != retry)
++				return;
++			retry--;
++		}
 +		if (retry <= SER_DMA_RETRY_LIMIT) {
 +			UINT32 event = SER_DMA_RETRY_EVENT | (retry << 16);
 +
-+			if (ser_event_enq(ser_cb->chip_id, SER_LV_1_0, event,
-+					  ser_cb->hw_id) == NDIS_STATUS_RESOURCES)
-+				ser_reserve_l1_event(ser_cb->chip_id, ser_cb->hw_id, event);
++			/* Coalesce watchdog ticks while the worker is busy. */
++			ser_reserve_l1_event(ser_cb->chip_id, ser_cb->hw_id, event);
  		}
 +		return;
  	}
@@ -604,7 +633,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
 +			 ser_cb->chip_id, ser_cb->hw_id, state);
  }
  
-@@ -703,6 +907,8 @@
+@@ -703,6 +920,8 @@
  	struct ser_cb_t *ser_cb = NULL;
  	UINT32 chip_id = 0;
  	UINT32 hw_id = 0;
@@ -613,7 +642,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  
  	if (ser_get_chip_by_pAd(ad, &chip_id)) {
  		MTWF_DBG(NULL, DBG_CAT_HW, CATHW_SER, DBG_LVL_ERROR,
-@@ -716,14 +922,17 @@
+@@ -716,14 +935,17 @@
  		return 0;
  	}
  
@@ -634,7 +663,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  }
  
  #ifdef WF_RESET_SUPPORT
-@@ -738,7 +947,7 @@
+@@ -738,7 +960,7 @@
  		if (event_cb == NULL)
  			continue;
  
@@ -643,7 +672,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  	}
  
  	return 0;
-@@ -754,12 +963,93 @@
+@@ -754,12 +976,93 @@
  		if (event_cb == NULL)
  			continue;
  
@@ -738,7 +767,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  static int ser_handler(
  	struct ser_ctrl_t *_ser_ctrl,
  	struct ser_cb_t *ser_cb)
-@@ -795,7 +1085,17 @@
+@@ -795,7 +1098,17 @@
  		return NDIS_STATUS_FAILURE;
  	}
  
@@ -757,15 +786,15 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  		MTWF_DBG(NULL, DBG_CAT_HW, CATHW_SER, DBG_LVL_ERROR,
  			"invalid event=%u, error\n", event);
  		return NDIS_STATUS_FAILURE;
-@@ -835,9 +1135,29 @@
+@@ -835,9 +1148,29 @@
  		return NDIS_STATUS_FAILURE;
  	}
  
 -	if (_ser_handler)
 -		_ser_handler(ser_cb);
 +#ifdef MTK_FE_RESET_RECOVER
-+	if (level == SER_LV_1_0 && event == SER_LV_1_0_EVT_STOP_PDMA_PRE &&
-+	    !ser_begin_fe_resume(ser_cb, state))
++	if (level == SER_LV_1_0 && (event & SER_LV_1_0_EVT_STOP_PDMA_PRE) &&
++	    (event != SER_LV_1_0_EVT_STOP_PDMA_PRE || !ser_begin_fe_resume(ser_cb, state)))
 +		return NDIS_STATUS_FAILURE;
 +#endif
 +	_ser_handler(ser_cb);
@@ -789,7 +818,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  	return NDIS_STATUS_SUCCESS;
  }
  
-@@ -855,10 +1175,17 @@
+@@ -855,10 +1188,17 @@
  
  		ser_create_ser_cb(_ser_ctrl, event_cb);
  		ser_cb = ser_get_ser_cb(_ser_ctrl, event_cb);
@@ -809,7 +838,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  
  	return ret;
  }
-@@ -940,16 +1267,20 @@
+@@ -940,20 +1280,66 @@
  	void)
  {
  	struct ser_ctrl_t *_ser_ctrl = ser_get_ser_ctrl();
@@ -838,6 +867,52 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  	NdisFreeSpinLock(&_ser_ctrl->ser_lock);
  	NdisFreeSpinLock(&_ser_ctrl->event_q_lock);
  	NdisFreeSpinLock(&_ser_ctrl->cb_lsit_lock);
+ 
+ 	return status;
+ }
++
++/* Last close invalidates the physical device's timers, but the SER manager
++ * survives. Retire only a parked retry before the first firmware command.
++ * HWIFI still owns the rings and must verify that DMA has stopped.
++ */
++void ser_reset_expired_l1(struct _RTMP_ADAPTER *ad)
++{
++	struct physical_device *device = ad->physical_dev;
++	struct ser_ctrl_t *ctrl = ser_get_ser_ctrl();
++	struct ser_cb_t *cb;
++	unsigned long flags;
++
++	if (!device || device->chip_id != 0x7990 ||
++	    READ_ONCE(ctrl->ser_func_state) != RTMP_TASK_STAT_RUNNING)
++		return;
++
++	RTMP_SPIN_LOCK_IRQSAVE(&ctrl->cb_lsit_lock, &flags);
++	DlListForEach(cb, &ctrl->ser_cb_list, struct ser_cb_t, list) {
++		UINT8 retry;
++
++		if (cb->ser_level != SER_LV_1_0 || cb->chip_id != device->chip_id ||
++		    cb->hw_id != device->hw_id)
++			continue;
++		/* A final watchdog tick may already have read Valid. */
++recheck:
++		retry = READ_ONCE(cb->dma_retry);
++		if (cb->ser_state != SER_LV_1_0_STATE_STOP_PDMA0 ||
++		    cb->ser_timer.ph_dev != device || READ_ONCE(cb->ser_timer.Valid) ||
++		    !retry || retry > SER_DMA_RETRY_LIMIT + SER_DMA_BACKOFF_TICKS ||
++		    (cb->reserved_event && !(cb->reserved_event & SER_DMA_RETRY_EVENT)))
++			break;
++		if (cmpxchg(&cb->dma_retry, retry, 0) != retry)
++			goto recheck;
++		WRITE_ONCE(cb->ser_timer.Repeat, FALSE);
++		cb->reserved_event = 0;
++		cb->dma_stopped = FALSE;
++		cb->ser_state = SER_LV_1_0_STATE_STOP_IDLE;
++		device->ErrRecoveryCtl.errRecovStage = ERR_RECOV_STAGE_STOP_IDLE;
++		break;
++	}
++	RTMP_SPIN_UNLOCK_IRQRESTORE(&ctrl->cb_lsit_lock, &flags);
++}
+ #endif /* ERR_RECOVERY */
 --- a/mt_wifi/include/hw_ctrl.h
 +++ b/mt_wifi/include/hw_ctrl.h
 @@ -896,10 +896,25 @@
@@ -1050,7 +1125,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  		} else
  #endif
  			ser_tans_ser_state(ser_cb, SER_LV_1_0_STATE_STOP_PDMA0);
-@@ -161,34 +242,91 @@
+@@ -161,34 +242,104 @@
  #endif
  
  	case SER_LV_1_0_STATE_STOP_PDMA0:
@@ -1073,7 +1148,8 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
 +			if ((event == SER_DMA_RETRY_EVENT) != !!retries ||
 +			    retries > SER_DMA_RETRY_LIMIT)
 +				break;
-+			WRITE_ONCE(ser_cb->dma_retry, SER_DMA_IN_PROGRESS);
++			if (cmpxchg(&ser_cb->dma_retry, retries, SER_DMA_IN_PROGRESS) != retries)
++				break;
 +			if (!retries) {
 +				pSerTimes[SER_TIME_ID_T2] = ser_get_time();
 +				for (i = 0; i < pAd_num; i++)
@@ -1098,6 +1174,11 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
 +				/* HWIFI retained the initialized bus for another stop. */
 +				retryable = ret == -EINPROGRESS;
 +				stop_needed = retryable;
++				if (ret == -ENOBUFS) {
++					/* Allocation failed after a clean unwind. Retry start only. */
++					ser_cb->dma_stopped = TRUE;
++					retryable = TRUE;
++				}
  			}
 -#endif
 -			asic_ser_handler(main_pAd, SER_ACTION_SET_DMA_TK, 1);
@@ -1141,13 +1222,20 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
 +					retryable = TRUE;
 +				}
 +			}
-+			if (ret && retryable && retries < SER_DMA_RETRY_LIMIT &&
-+			    READ_ONCE(ser_cb->ser_timer.Valid) &&
++			if (ret && retryable && READ_ONCE(ser_cb->ser_timer.Valid) &&
 +			    READ_ONCE(ser_cb->ser_timer.Repeat)) {
++				UINT8 next = retries + 1;
++
++				/* Retain the transaction, bus ownership and FE phase.
++				 * Back off after three fast retries instead of losing
++				 * the only worker able to verify a delayed DMA stop.
++				 */
++				if (retries == SER_DMA_RETRY_LIMIT)
++					next = SER_DMA_RETRY_LIMIT + SER_DMA_BACKOFF_TICKS;
 +				MTWF_DBG(main_pAd, DBG_CAT_HW, CATHW_SER, DBG_LVL_WARN,
-+					 "DMA recovery %d, waiting for watchdog retry %u\n",
-+					 ret, retries + 1);
-+				WRITE_ONCE(ser_cb->dma_retry, retries + 1);
++					 "DMA recovery %d, %s watchdog retry pending\n",
++					 ret, retries == SER_DMA_RETRY_LIMIT ? "slow" : "fast");
++				WRITE_ONCE(ser_cb->dma_retry, next);
 +				break;
  			}
 +			if (ret) {
@@ -1165,7 +1253,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  			for (i = 0; i < pAd_num; i++) {
  				pAd = pAd_list[i];
  				if (pAd) {
-@@ -244,7 +382,6 @@
+@@ -244,7 +395,6 @@
  			mt7990_ser_1_0_v1(ser_cb);
  		} else if ((event & SER_LV_1_0_EVT_N9_NORMAL_STATE)
  			== SER_LV_1_0_EVT_N9_NORMAL_STATE) {
@@ -1173,7 +1261,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  			pSerTimes[SER_TIME_ID_T6] = ser_get_time();
  			ser_tans_ser_state(ser_cb, SER_LV_1_0_STATE_STOP_IDLE);
  			pSerTimes[SER_TIME_ID_T7] = ser_get_time();
-@@ -278,24 +415,14 @@
+@@ -278,24 +428,14 @@
  
  			MTWF_DBG(NULL, DBG_CAT_HW, CATHW_SER, DBG_LVL_INFO,
  					 "RELEASE SER TIMEOUT TIMER\n");
@@ -1201,7 +1289,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  		break;
  
  	default:
-@@ -526,8 +653,13 @@
+@@ -526,8 +666,13 @@
  		return;
  	}
  
@@ -1298,17 +1386,18 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  	for (i = 0; i < WMM_NUM_OF_AC; i++)
 --- a/mt_wifi/include/hw_ctrl/ser_mngr.h
 +++ b/mt_wifi/include/hw_ctrl/ser_mngr.h
-@@ -36,6 +36,9 @@
+@@ -36,6 +36,10 @@
  		     i < pAd_num && pAd;		\
  		     i += 1, pAd = pAd_list[i])
  
 +#define SER_DMA_RETRY_EVENT BIT(29)
 +#define SER_DMA_RETRY_LIMIT 3
++#define SER_DMA_BACKOFF_TICKS 6
 +#define SER_DMA_IN_PROGRESS 0xff
  #define SER_LV_1_0_TIMEOUT                     5000 /* 5sec */
  
  enum SER_LEVEL {
-@@ -101,6 +104,7 @@
+@@ -101,6 +105,7 @@
  	UINT8 ser_level;
  	UINT32 ser_event;
  	UINT32 hw_id;
@@ -1316,20 +1405,20 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  };
  
  
-@@ -114,8 +118,12 @@
+@@ -114,8 +119,12 @@
  #ifdef MTK_FE_RESET_RECOVER
  	BOOLEAN need_reset;
  #endif
 +	UINT32 reserved_event;
  	UINT32 ser_times[SER_TIME_ID_END];
  	RALINK_TIMER_STRUCT ser_timer;
-+	/* Only the SER worker changes the budget. The timer only posts events. */
++	/* Worker owns each attempt. Timer can only count down and post. */
 +	UINT8 dma_retry;
 +	BOOLEAN dma_stopped;
  };
  
  typedef void (*ser_handler_t)(struct ser_cb_t *ser);
-@@ -143,6 +151,10 @@
+@@ -143,6 +152,10 @@
  	/* ser event queue */
  	NDIS_SPIN_LOCK event_q_lock;
  	DL_LIST event_q;
@@ -1340,7 +1429,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  	/* ser_cb list */
  	NDIS_SPIN_LOCK cb_lsit_lock;
  	DL_LIST ser_cb_list;
-@@ -178,6 +190,8 @@
+@@ -178,6 +191,8 @@
  	UINT32 chip_id,
  	UINT32 hw_id);
  #ifdef MTK_FE_RESET_RECOVER
@@ -1349,10 +1438,11 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  struct _RTMP_ADAPTER *ser_get_fe_pAd_by_mainpAd(
  	struct _RTMP_ADAPTER *ad);
  #endif
-@@ -189,6 +203,7 @@
+@@ -189,6 +204,8 @@
  	struct _RTMP_ADAPTER *ad,
  	UINT8 ser_lv);
  
++void ser_reset_expired_l1(struct _RTMP_ADAPTER *ad);
 +void ser_cancel_l1_watchdog(struct ser_cb_t *ser_cb);
  VOID ser_l1_timeout(
  	PVOID SystemSpecific1,

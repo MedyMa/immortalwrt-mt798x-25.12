@@ -1,6 +1,38 @@
 --- a/wlan_hwifi/bus/mtk_wed.c
 +++ b/wlan_hwifi/bus/mtk_wed.c
-@@ -1191,42 +1191,88 @@
+@@ -997,8 +997,10 @@
+ 
+ end:
+ 	ret = trans->dma_ops->init_device(hw);
++	if (!ret)
++		clear_bit(BUS_TRANS_FLAG_WARP_RETAINED, &bus_trans->flag);
+ 	if (ret && trans->enable && !resetting) {
+ 		warp_client_remove(hw);
+ 		trans->wifi_hw = NULL;
+ 		trans->enable = false;
+ 	}
+@@ -1011,11 +1013,18 @@
+ 	struct wed_trans *trans = to_wed_trans(hw);
+ 	struct mtk_hw_dev *dev = to_hw_dev(trans);
+ 
+-	trans->dma_ops->exit_device(hw);
++	/* SER can retain the WARP client and IRQ without the PCI queues. */
++	if (!test_and_clear_bit(BUS_TRANS_FLAG_WARP_RETAINED, &to_bus_trans(hw)->flag) ||
++	    test_bit(BUS_TRANS_FLAG_RRO_PREPARED, &to_bus_trans(hw)->flag))
++		trans->dma_ops->exit_device(hw);
++	if (trans->enable && test_bit(HWIFI_STATE_RESET, &dev->state)) {
++		set_bit(BUS_TRANS_FLAG_WARP_RETAINED, &to_bus_trans(hw)->flag);
++		return;
++	}
+ 
+-	if (trans->enable && !test_bit(HWIFI_STATE_RESET, &dev->state)) {
++	if (trans->enable) {
+ 		warp_client_remove(hw);
+ 		trans->wifi_hw = NULL;
+ 		trans->enable = false;
+ 	}
+ }
+@@ -1191,42 +1200,95 @@
  wed_start(void *hw)
  {
  	struct wed_trans *trans = to_wed_trans(hw);
@@ -12,7 +44,14 @@
  		if (trans->wed_ver == 1)
  			wed_v1_compatible_mode_config(to_bus_trans(hw), trans->wifi_hw);
 -		warp_ring_init(hw);
-+		ret = warp_ring_init(hw);
++#if defined(WARP_HAS_SER_RING_INIT) && (WARP_VERSION(3, 0) <= WARP_VERSION_CODE)
++		if (test_bit(HWIFI_STATE_RESET, &to_hw_dev(trans)->state)) {
++			ret = warp_ring_init_ser(hw);
++			if (ret == -EINPROGRESS)
++				set_bit(BUS_TRANS_FLAG_STOP_PENDING, &to_bus_trans(hw)->flag);
++		} else
++#endif
++			ret = warp_ring_init(hw);
 +
 +		if (ret)
 +			return ret;
@@ -97,7 +136,27 @@
  static int
 --- a/wlan_hwifi/bus.c
 +++ b/wlan_hwifi/bus.c
-@@ -261,7 +261,8 @@
+@@ -251,9 +251,17 @@
+ 	int ret;
+ 
+ 	while (trans) {
+-		if (!test_bit(BUS_TRANS_FLAG_READY, &trans->flag))
+-			goto next;
++		if (!test_bit(BUS_TRANS_FLAG_READY, &trans->flag)) {
++			/* A later bus can fail before this one's queues are ready.
++			 * Final close also releases any client retained across SER.
++			 */
++			if (test_bit(BUS_TRANS_FLAG_RRO_PREPARED, &trans->flag) ||
++			    (test_bit(BUS_TRANS_FLAG_WARP_RETAINED, &trans->flag) &&
++			     !test_bit(HWIFI_STATE_RESET, &trans->dev->state)))
++				mtk_bus_dma_exit_device(trans);
++			goto next;
++		}
+ 
+ 		clear_bit(BUS_TRANS_FLAG_READY, &trans->flag);
+ 		mtk_bus_dma_exit_device(trans);
+ 
+@@ -261,7 +269,8 @@
  		if (test_bit(BUS_TRANS_FLAG_MASTER, &trans->flag)) {
  			ret = mtk_hw_set_driver_own(trans->dev, trans, false);
  			if (ret)
@@ -107,7 +166,7 @@
  		}
  next:
  		trans = trans->next;
-@@ -271,13 +272,17 @@
+@@ -271,13 +280,17 @@
  int
  mtk_bus_start_device(struct mtk_bus_trans *trans)
  {
@@ -126,7 +185,7 @@
  			break;
  		}
  		set_bit(BUS_TRANS_FLAG_START, &trans->flag);
-@@ -291,10 +296,11 @@
+@@ -291,10 +304,11 @@
  mtk_bus_stop_device(struct mtk_bus_trans *trans)
  {
  	while (trans) {
@@ -144,13 +203,16 @@
  		trans = trans->next;
 --- a/wlan_hwifi/bus.h
 +++ b/wlan_hwifi/bus.h
-@@ -290,7 +290,9 @@
+@@ -290,7 +290,12 @@
  	BUS_TRANS_FLAG_START,
  	BUS_TRANS_FLAG_BA_OFFLOAD,
  	BUS_TRANS_FLAG_TX_OFFLOAD,
  	BUS_TRANS_FLAG_RX_OFFLOAD,
 +	BUS_TRANS_FLAG_STOP_PENDING,
 +	BUS_TRANS_FLAG_WARP_STOPPED,
++	BUS_TRANS_FLAG_IO_BLOCKED,
++	BUS_TRANS_FLAG_WARP_RETAINED,
++	BUS_TRANS_FLAG_RRO_PREPARED,
  	BUS_TRANS_MAX,
  };
  
@@ -184,7 +246,7 @@
  		mtk_tk_exit(dev);
  	}
  
-@@ -253,6 +258,12 @@
+@@ -253,12 +258,19 @@
  err_bus_init_after_fwdl:
  	mtk_bus_stop_device(dev->bus_trans);
  err_bus_start:
@@ -196,11 +258,368 @@
 +		return -EINPROGRESS;
 -	mtk_bus_exit_device(dev->bus_trans);
  err_bus_init:
-+	mtk_bus_exit_device(dev->bus_trans);
  err_bus_preinit:
++	mtk_bus_exit_device(dev->bus_trans);
+ 	mtk_tk_exit(dev);
+ err_tk_init:
+-	return ret;
++	/* The shared pool and all prepared queues have been unwound. */
++	return ret == -ENOMEM ? -ENOBUFS : ret;
+ }
+ 
+ int
+--- a/wlan_hwifi/mac_ops.c
++++ b/wlan_hwifi/mac_ops.c
+@@ -219,13 +219,46 @@
+ 	return ret;
+ }
+ 
++/* A close can take over an unfinished SER stop. Never release tokens
++ * while either PCI function or its WED still owns the rings.
++ */
++static bool mtk_ge_stop_pending(struct mtk_hw_dev *dev)
++{
++	struct mtk_bus_trans *bus;
++
++	for (bus = dev->bus_trans; bus; bus = bus->next)
++		if (test_bit(BUS_TRANS_FLAG_STOP_PENDING, &bus->flag))
++			return true;
++	return false;
++}
++
++static int mtk_ge_drain_dma(struct mtk_hw_dev *dev)
++{
++	if (mtk_ge_stop_pending(dev))
++		set_bit(HWIFI_STATE_RESET, &dev->state);
++	mtk_bus_stop_device(dev->bus_trans);
++	if (mtk_ge_stop_pending(dev))
++		return -EBUSY;
++	clear_bit(HWIFI_STATE_RESET_FAILED, &dev->state);
++	clear_bit(HWIFI_STATE_RESET, &dev->state);
++	return 0;
++}
++
+ static int
+ mtk_ge_start(struct mtk_hw_dev *dev)
+ {
+ 	int ret = 0;
+ 
+ 	if (!test_bit(HWIFI_STATE_RUNNING, &dev->state)) {
+-		mtk_bus_stop_device(dev->bus_trans);
++		bool retained = mtk_ge_stop_pending(dev);
++
++		ret = mtk_ge_drain_dma(dev);
++		if (ret)
++			return ret;
++		if (retained) {
++			mtk_bus_exit_device(dev->bus_trans);
++			mtk_tk_exit(dev);
++		}
+ 		ret = mtk_tk_init(dev);
+ 		if (ret)
+ 			goto err_tk_init;
+@@ -261,8 +294,8 @@
+ err_mcu_start:
+ 	mtk_bus_stop_device(dev->bus_trans);
+ err_bus_start:
+-	mtk_bus_exit_device(dev->bus_trans);
+ err_bus_init:
+ err_bus_preinit:
++	mtk_bus_exit_device(dev->bus_trans);
+ 	mtk_tk_exit(dev);
+ err_tk_init:
+@@ -273,10 +306,14 @@
+ mtk_ge_stop(struct mtk_hw_dev *dev)
+ {
+ 	mutex_lock(&dev->mutex);
+-	clear_bit(HWIFI_STATE_RUNNING, &dev->state);
++	if (!test_and_clear_bit(HWIFI_STATE_RUNNING, &dev->state)) {
++		mutex_unlock(&dev->mutex);
++		return mtk_ge_stop_pending(dev) ? -EBUSY : 0;
++	}
+ 	mutex_unlock(&dev->mutex);
+ 	mtk_mcu_stop_device(dev);
+-	mtk_bus_stop_device(dev->bus_trans);
++	if (mtk_ge_drain_dma(dev))
++		return -EBUSY;
+ 	mtk_bus_exit_device(dev->bus_trans);
+ 	mtk_tk_exit(dev);
+ 	return 0;
+--- a/wlan_hwifi/tk_mgmt.c
++++ b/wlan_hwifi/tk_mgmt.c
+@@ -1092,6 +1092,7 @@
+ err:
+ 	mtk_idr_for_each_entry(&tk->base, tk_entry, id) {
+ 		list_del(&tk_entry->list);
++		mtk_idr_entry_unregister(&tk->base, &tk_entry->sid);
+ 		mtk_rx_tk_free_entry(tk, tk_entry);
+ 	}
+ 
 --- a/wlan_hwifi/bus/mtk_pci_dma.c
 +++ b/wlan_hwifi/bus/mtk_pci_dma.c
-@@ -2287,8 +2287,14 @@
+@@ -717,16 +717,18 @@
+ 		clear_ddone(cb->alloc_va);
+ 		buf = &cb->dma_buf;
+ 		buf->alloc_size = rq->rx_buf_size;
+ 		cb->pkt = pci_dma_rx_pkt_alloc(to_device(trans), rq, buf, true);
++		if (!cb->pkt)
++			break;
+ 
+ 		/*write rxd*/
+ 		fill_rxd(cb, 0, 0);
+ 
+ 		desc_va = (unsigned char *) desc_va + q->desc_size;
+ 		desc_pa += q->desc_size;
+ 	}
+ 	q->head = q->q_size - 1;
+-	q->tail = q->q_size;
++	q->tail = i;
+ }
+ 
+ #ifdef CONFIG_HWIFI_RX_PROCESS_WORKQUEUE
+@@ -790,7 +792,7 @@
+ 	u16 q_sz = q->q_size;
+ 	dma_addr_t desc_pa;
+ 	int i;
+-	u32 id = 0;
++	int id = 0;
+ 
+ 	rq->magic_cnt = 0;
+ 	desc_va = desc->alloc_va;
+@@ -810,28 +812,38 @@
+ 		clear_ddone(cb->alloc_va);
+ 		buf = &cb->dma_buf;
+ 		buf->alloc_size = rq->rx_buf_size;
+ 		cb->pkt = pci_dma_rx_pkt_alloc(to_device(trans), rq, buf, true);
++		if (!cb->pkt)
++			break;
+ 
+ 		if (rq->q.q_attr == Q_RX_DATA_MSDU_PG) {
+-			rro_msdu_page_hash_init(trans, cb->pkt, buf->alloc_va,
+-				buf->alloc_pa);
++			id = rro_msdu_page_hash_init(trans, cb->pkt, buf->alloc_va,
++						     buf->alloc_pa);
+ 		} else if (test_bit(RQ_FLAG_RX_DATA_TKID, &rq->rq_flags)) {
+ 			id = mtk_rx_tk_request_entry(to_rx_tk_mgmt(trans),
+ 				cb->pkt, buf->alloc_size, buf->alloc_va,
+ 				buf->alloc_pa);
+ 		}
++		if (id < 0) {
++			/* Neither the token pool nor the page hash took ownership. */
++			dma_unmap_single(to_device(trans), buf->alloc_pa,
++					 buf->alloc_size, DMA_FROM_DEVICE);
++			put_page(virt_to_head_page(cb->pkt));
++			cb->pkt = NULL;
++			break;
++		}
+ 
+ 		/*write rxd*/
+ 		fill_rxd(cb, id, rq->magic_cnt);
+ update_desc:
+ 		desc_va = (unsigned char *) desc_va + q->desc_size;
+ 		desc_pa += q->desc_size;
+ 	}
+-	if (rq->q.q_attr == Q_RX_DATA_RRO)
++	if (i == q_sz && rq->q.q_attr == Q_RX_DATA_RRO)
+ 		rq->tail_sid = id;
+ 	q->head = q->q_size - 1;
+-	q->tail = q->q_size;
++	q->tail = i;
+ 
+ #ifdef CONFIG_HWIFI_RX_PROCESS_WORKQUEUE
+ 	if (rq->rx_offload.kfifo_enable)
+ 		pci_dma_init_rx_process_work(rq);
+@@ -1845,12 +1857,11 @@
+ 	struct pci_queue *q, u8 res_id, void *cb)
+ {
+ 	u8 map_id = ffs(q->hw_int_mask)-1;
+-	u8 vec_id = pci_dma_get_vec_id_by_int_mask(trans, q->isr_map_idx, 1 << map_id);
+ 
+ 	if (map_id >= 32)
+ 		return -EINVAL;
+ 
+-	q->vec_id = vec_id;
++	q->vec_id = pci_dma_get_vec_id_by_int_mask(trans, q->isr_map_idx, BIT(map_id));
+ 	q->resource_idx = res_id;
+ 	trans->isr_map[q->isr_map_idx][map_id] = &q->napi;
+ 	netif_napi_add_weight(&trans->napi_dev, &q->napi, cb, NAPI_POLL_WEIGHT);
+@@ -1917,9 +1928,18 @@
+ 		ret = pci_dma_queue_napi_init(trans,
+ 			(struct pci_queue *) tq, i, pci_dma_tx_done_poll);
+ 		if (ret)
+-			goto end;
++			goto err;
++	}
++	return 0;
++err:
++	pci_dma_exit_tx_queue(trans, tq);
++	while (i-- > 0) {
++		tq = &trans->txq[i];
++		if (tq->q.disable)
++			continue;
++		pci_dma_queue_napi_exit(trans, &tq->q);
++		pci_dma_exit_tx_queue(trans, tq);
+ 	}
+-end:
+ 	return ret;
+ }
+ 
+@@ -1983,6 +2003,13 @@
+ 		rq->q_ops->init(trans, rq);
+ }
+ 
++static inline void
++pci_dma_exit_rx_queue(struct pci_trans *trans, struct pci_rx_queue *rq)
++{
++	if (rq->q_ops->exit)
++		rq->q_ops->exit(trans, rq);
++}
++
+ static int
+ pci_dma_sw_init_rx_queue(struct pci_trans *trans)
+ {
+@@ -1997,23 +2024,34 @@
+ 		if (rq->q.disable)
+ 			continue;
+ 
+ 		pci_dma_init_rx_queue(trans, rq);
++		/* These two void callbacks publish the prepared descriptor count.
++		 * RRO, NPU and offloaded queues retain their own conventions.
++		 */
++		if ((rq->q_ops->init == pci_dma_init_rx_event_queue ||
++		     rq->q_ops->init == pci_dma_init_rx_data_queue) &&
++		    rq->q.tail != rq->q.q_size) {
++			ret = -ENOMEM;
++			goto err;
++		}
+ 		ret = pci_dma_queue_napi_init(trans,
+ 			(struct pci_queue *) rq, i, pci_dma_rx_poll);
+ 		if (ret)
+-			goto end;
++			goto err;
++	}
++	return 0;
++err:
++	pci_dma_exit_rx_queue(trans, rq);
++	while (i-- > 0) {
++		rq = &trans->rxq[i];
++		if (rq->q.disable)
++			continue;
++		pci_dma_queue_napi_exit(trans, &rq->q);
++		pci_dma_exit_rx_queue(trans, rq);
+ 	}
+-end:
+ 	return ret;
+ }
+ 
+-static inline void
+-pci_dma_exit_rx_queue(struct pci_trans *trans, struct pci_rx_queue *rq)
+-{
+-	if (rq->q_ops->exit)
+-		rq->q_ops->exit(trans, rq);
+-}
+-
+ static int
+ pci_dma_sw_exit_rx_queue(struct pci_trans *trans)
+ {
+@@ -2163,9 +2201,10 @@
+ 	ret = pci_dma_sw_preinit_device(trans);
+ 	if (ret)
+ 		goto err;
++	set_bit(BUS_TRANS_FLAG_RRO_PREPARED, &to_bus_trans(hw)->flag);
+ 
+ 	ret = pci_dma_hw_preinit_device(trans);
+ 	if (ret)
+ 		goto err;
+ 
+ 	return 0;
+@@ -2184,54 +2223,65 @@
+ 	if (ret) {
+ 		dev_err(to_device(trans), "%s(): TXQ init failed, ret = %d\n",
+ 			__func__, ret);
+-		goto err;
++		goto err_tx;
+ 	}
+ 
+ 	ret = pci_dma_sw_init_rx_queue(trans);
+ 	if (ret) {
+ 		dev_err(to_device(trans), "%s(): RXQ init failed, ret = %d\n",
+ 			__func__, ret);
+-		goto err;
++		goto err_rx;
+ 	}
+ 
+ 	ret = pci_dma_sw_init_mcu2host_swi(trans);
+ 	if (ret) {
+ 		dev_err(to_device(trans), "%s(): MCU2HOST init failed, ret = %d\n",
+ 			__func__, ret);
+-		goto err;
++		goto err_swi;
+ 	}
+ 
+ 	ret = pci_dma_sw_init_host_int(trans);
+ 	if (ret) {
+ 		dev_err(to_device(trans), "%s(): Host interrupt init failed, ret = %d\n",
+ 			__func__, ret);
+-		goto err;
++		goto err_irq;
+ 	}
+ 	/*interrupt sw initial*/
+ 	ret = pci_dma_sw_init_irq(trans);
+ 	if (ret) {
+ 		dev_err(to_device(trans), "%s(): IRQ init failed, ret = %d\n",
+ 			__func__, ret);
+-		goto err;
++		goto err_irq;
+ 	}
+ 
+ 	ret = pci_dma_sw_init_dbg(trans);
+ 	if (ret) {
+ 		dev_err(to_device(trans), "%s(): debug init failed, ret = %d\n",
+ 			__func__, ret);
+-		goto err;
++		goto err_dbg;
+ 	}
+ 
+ 	ret = pci_dma_sw_init_dmy(trans);
+ 	if (ret) {
+ 		dev_err(to_device(trans), "%s(): dmy init failed, ret = %d\n",
+ 			__func__, ret);
+-		goto err;
++		goto err_dmy;
+ 	}
+ 
+ 	return 0;
+-err:
+-	return -EINVAL;
++err_dmy:
++	pci_dma_sw_exit_dbg(trans);
++err_dbg:
++	pci_dma_sw_exit_irq(trans);
++err_irq:
++	pci_dma_sw_exit_mcu2host_swi(trans);
++err_swi:
++	pci_dma_sw_exit_rx_queue(trans);
++err_rx:
++	pci_dma_sw_exit_tx_queue(trans);
++err_tx:
++	rro_sw_exit(trans);
++	return ret;
+ }
+ 
+ static int
+@@ -2249,8 +2299,10 @@
+ {
+ 	struct pci_trans *trans = to_pci_trans(hw);
+ 	int ret;
+ 
++	/* From here the queue unwind owns RRO, even on failure. */
++	clear_bit(BUS_TRANS_FLAG_RRO_PREPARED, &to_bus_trans(hw)->flag);
+ 	/*init txrx queue*/
+ 	ret = pci_dma_sw_init_device(trans);
+ 	if (ret)
+ 		goto err;
+@@ -2287,8 +2339,14 @@
  pci_dma_stop(void *hw)
  {
  	struct pci_trans *trans = to_pci_trans(hw);
@@ -216,3 +635,283 @@
  }
  
  static void
+@@ -2314,6 +2372,10 @@
+ {
+ 	struct pci_trans *trans = to_pci_trans(hw);
+ 
++	if (test_and_clear_bit(BUS_TRANS_FLAG_RRO_PREPARED, &to_bus_trans(hw)->flag)) {
++		rro_sw_exit(trans);
++		return;
++	}
+ 	pci_dma_hw_exit_device(trans);
+ 	pci_dma_sw_exit_device(trans);
+ }
+--- a/wlan_hwifi/interface/connac_if.c
++++ b/wlan_hwifi/interface/connac_if.c
+@@ -730,7 +730,12 @@
+ 	return ret;
+ }
+ 
++/* Serialize lifecycle operations with the SER worker. No packet,
++ * completion, IRQ or MCU callback takes this mutex.
++ */
++static DEFINE_MUTEX(connac_dma_lock);
++
+ static int
+ connac_if_start(struct mtk_mac_hw *hw)
+ {
+ 	struct mtk_hw_phy *hw_phy = hw->priv;
+@@ -740,12 +745,14 @@
+ 
+ 	dev_info(hw_dev->dev, "%s()\n", __func__);
+ 
++	mutex_lock(&connac_dma_lock);
+ 	if (test_bit(HWIFI_STATE_RUNNING, &hw_dev->state)) {
+ 		set_bit(HWIFI_FLAG_EFUSE_READY, &hw_dev->flags);
+ 		goto inf_setting;
+ 	}
+ 
++	clear_bit(BUS_TRANS_FLAG_IO_BLOCKED, &hw_dev->bus_trans->flag);
+ 	ret = mtk_hdev_start(hw_dev);
+ 
+ 	if (ret)
+ 		goto end;
+@@ -792,28 +799,34 @@
+ 	}
+ 
+ end:
++	mutex_unlock(&connac_dma_lock);
+ 	return ret;
+ }
+ 
+ static int
+ connac_if_stop(struct mtk_mac_hw *hw)
+ {
+ 	struct mtk_hw_phy *hw_phy = hw->priv;
+ 	struct mtk_hw_dev *hw_dev = hw_phy->hw_dev;
++	int ret = 0;
+ 
+ 	/*only when last interface stop can do device stop*/
+-	if (mtk_idr_count(&hw_dev->hw_ctrl.bss_mgmt) > 0)
+-		return 0;
++	mutex_lock(&connac_dma_lock);
++	if (mtk_idr_count(&hw_dev->hw_ctrl.bss_mgmt) > 0)
++		goto out;
+ 
+ 	clear_bit(HWIFI_FLAG_EFUSE_READY, &hw_dev->flags);
+ 
+ #ifdef CONFIG_HWIFI_MD_COEX_SUPPORT
+ 	connac_if_md_coex_unregister_info(hw_dev);
+ 	connac_if_md_coex_unregister_notifier(hw_dev);
+ #endif
+ 
+-	return mtk_hdev_stop(hw_dev);
++	ret = mtk_hdev_stop(hw_dev);
++out:
++	mutex_unlock(&connac_dma_lock);
++	return ret;
+ }
+ 
+ static int
+ connac_if_tx_check_resource(struct mtk_mac_hw *hw, struct mtk_mac_txq *txq,
+@@ -918,7 +931,9 @@
+ 	struct mtk_hw_phy *hw_phy = hw->priv;
+ 	struct mtk_hw_dev *hw_dev = hw_phy->hw_dev;
+ 
+-	if (!test_bit(BUS_TRANS_FLAG_START, &hw_dev->bus_trans->flag))
++	if ((READ_ONCE(hw_dev->bus_trans->flag) &
++	     (BIT(BUS_TRANS_FLAG_START) | BIT(BUS_TRANS_FLAG_IO_BLOCKED))) !=
++	    BIT(BUS_TRANS_FLAG_START))
+ 		return -EINVAL;
+ 
+ 	*val = bus_dbg_read(hw_dev->bus_trans, addr);
+@@ -931,7 +946,9 @@
+ 	struct mtk_hw_phy *hw_phy = hw->priv;
+ 	struct mtk_hw_dev *hw_dev = hw_phy->hw_dev;
+ 
+-	if (!test_bit(BUS_TRANS_FLAG_START, &hw_dev->bus_trans->flag))
++	if ((READ_ONCE(hw_dev->bus_trans->flag) &
++	     (BIT(BUS_TRANS_FLAG_START) | BIT(BUS_TRANS_FLAG_IO_BLOCKED))) !=
++	    BIT(BUS_TRANS_FLAG_START))
+ 		return -EINVAL;
+ 
+ 	bus_dbg_write(hw_dev->bus_trans, addr, val);
+@@ -950,31 +967,37 @@
+ 	switch (action) {
+ 	case SER_ACTION_IO_SWITCH:
+ 		if (enable)
+-			set_bit(BUS_TRANS_FLAG_START,
+-				&hw_dev->bus_trans->flag);
+-		else
+-			clear_bit(BUS_TRANS_FLAG_START,
+-				&hw_dev->bus_trans->flag);
++			clear_bit(BUS_TRANS_FLAG_IO_BLOCKED, &trans->flag);
++		else
++			set_bit(BUS_TRANS_FLAG_IO_BLOCKED, &trans->flag);
+ 		return 0;
+ 	case SER_ACTION_INT_TO_MCU:
+ 		return mtk_bus_dma_int_to_mcu(trans, status);
+ 	case SER_ACTION_SET_DMA_TK:
++		mutex_lock(&connac_dma_lock);
++		if (!test_bit(HWIFI_STATE_RUNNING, &hw_dev->state) ||
++		    !test_bit(HWIFI_STATE_RESET, &hw_dev->state) ||
++		    test_bit(HWIFI_STATE_REMOVED, &hw_dev->state)) {
++			ret = -ENODEV;
++			goto dma_out;
++		}
+ 		if (enable) {
+ 			ret = mtk_hdev_set_dma_tk(hw_dev, hw_phy, enable);
+ #ifdef CONFIG_HWIFI_MD_COEX_SUPPORT
+ 			if (ret == 0)
+ 				connac_if_md_coex_register_info(hw_dev);
+ #endif
+-			return ret;
++			goto dma_out;
+ 		}
+ #ifdef CONFIG_HWIFI_MD_COEX_SUPPORT
+ 		connac_if_md_coex_unregister_info(hw_dev);
+ #endif
+ 		ret = mtk_hdev_set_dma_tk(hw_dev, hw_phy, enable);
+ 		if (test_and_clear_bit(HWIFI_STATE_RESET_FAILED, &hw_dev->state))
+ 			ret = -EIO;
+-
++dma_out:
++		mutex_unlock(&connac_dma_lock);
+ 		return ret;
+ 	case SER_ACTION_PAUSE_TRXQ:
+ 		/* Included in bus_init flow, not need to do again
+ 		 * Can remove this action and the following API
+@@ -990,11 +1013,17 @@
+ 	case SER_ACTION_HW_RESET:
+ 		return mtk_hdev_hw_reset(hw_dev);
+ 	case SER_ACTION_L1_START_END:
++		mutex_lock(&connac_dma_lock);
++		if (!test_bit(HWIFI_STATE_RUNNING, &hw_dev->state)) {
++			mutex_unlock(&connac_dma_lock);
++			return -ENODEV;
++		}
+ 		if (enable)
+ 			set_bit(HWIFI_STATE_RESET, &hw_dev->state);
+ 		else
+ 			clear_bit(HWIFI_STATE_RESET, &hw_dev->state);
++		mutex_unlock(&connac_dma_lock);
+ 
+ 		mtk_dbg(MTK_MCU, "%s(): SER action = %u, state:0x%lx\n",
+ 			__func__, action, hw_dev->state);
+ 		return 0;
+--- a/wlan_hwifi/bus/mtk_rro.c
++++ b/wlan_hwifi/bus/mtk_rro.c
+@@ -1293,7 +1293,9 @@
+ 		rro_cfg->max_rro_se_cnt + HW_RRO_PARTICULAR_SESSION_CNT;
+ 	rro_cfg->win_sz = MAX_HW_RRO_WIN_SIZE;
+ 
++	if (rro_cfg->addr_elem_cr_cnt > ARRAY_SIZE(rro_cfg->addr_elem_alloc_va))
++		return -EINVAL;
+ 	for (i = 0; i < rro_cfg->addr_elem_cr_cnt; i++) {
+ 		rro_cfg->addr_elem_alloc_va[i] =
+ 			dma_alloc_coherent(to_device(trans),
+ 			HW_RRO_SESSION_CNT_PER_CR *
+@@ -1320,7 +1322,9 @@
+ 			rro_cfg->win_sz * sizeof(struct addr_elem),
+ 			&rro_cfg->particular_session_pa,
+ 			GFP_KERNEL);
++	if (!rro_cfg->particular_session_va)
++		goto err;
+ 	ptr = (struct addr_elem *) rro_cfg->particular_session_va;
+ 	for (j = 0; j < rro_cfg->win_sz; j++) {
+ 		ptr->signature = 0xff;
+ 		ptr++;
+@@ -1471,8 +1475,8 @@
+ 	}
+ 
+ 	return 0;
+ err:
+-	return -EINVAL;
++	return ret;
+ }
+ 
+ static int rro_exit_addr_elem(struct pci_trans *trans)
+@@ -1481,26 +1485,29 @@
+ 	u16 i;
+ 
+ 	for (i = 0; i < HW_RRO_ADDR_ELEM_CR_CNT; i++) {
+-	     if (rro_cfg->addr_elem_alloc_va[i])
++		if (rro_cfg->addr_elem_alloc_va[i])
+ 			dma_free_coherent(to_device(trans),
+ 				HW_RRO_SESSION_CNT_PER_CR *
+ 				rro_cfg->win_sz * sizeof(struct addr_elem),
+ 				rro_cfg->addr_elem_alloc_va[i],
+ 				rro_cfg->addr_elem_alloc_pa[i]);
++		rro_cfg->addr_elem_alloc_va[i] = NULL;
+ 	}
+ 
+ 	if (rro_cfg->particular_session_va)
+ 		dma_free_coherent(to_device(trans),
+ 			rro_cfg->win_sz * sizeof(struct addr_elem),
+ 			rro_cfg->particular_session_va,
+ 			rro_cfg->particular_session_pa);
++	rro_cfg->particular_session_va = NULL;
+ 
+ #ifdef CONFIG_HWIFI_DBG
+ 	if (rro_cfg->addr_elem_cp_va)
+ 		dma_free_coherent(to_device(trans),
+ 			rro_cfg->win_sz * sizeof(struct addr_elem),
+ 			rro_cfg->addr_elem_cp_va,
+ 			rro_cfg->addr_elem_cp_pa);
++	rro_cfg->addr_elem_cp_va = NULL;
+ #endif
+ 
+ 	return 0;
+@@ -1518,6 +1525,7 @@
+ 			BA_BITMAP_CACHE_SIZE_PER_CR,
+ 			rro_cfg->ba_bitmap_cache_va[i],
+ 			rro_cfg->ba_bitmap_cache_pa[i]);
++		rro_cfg->ba_bitmap_cache_va[i] = NULL;
+ 	}
+ 
+ 	return 0;
+@@ -1534,6 +1542,7 @@
+ 			HW_RRO_MSDU_PG_SIZE_PER_CR,
+ 			rro_cfg->msdu_pg_alloc_va[i],
+ 			rro_cfg->msdu_pg_alloc_pa[i]);
++		rro_cfg->msdu_pg_alloc_va[i] = NULL;
+ 	}
+ 
+ 	return 0;
+@@ -1548,12 +1557,14 @@
+ 			sizeof(struct rro_cidx_didx_emi),
+ 			rro_cfg->cidx_va,
+ 			rro_cfg->cidx_pa);
++	rro_cfg->cidx_va = NULL;
+ 
+ 	if (rro_cfg->didx_va)
+ 		dma_free_coherent(to_device(trans),
+ 			sizeof(struct rro_cidx_didx_emi),
+ 			rro_cfg->didx_va,
+ 			rro_cfg->didx_pa);
++	rro_cfg->didx_va = NULL;
+ 
+ 	return 0;
+ }
+@@ -1795,16 +1806,17 @@
+ 		goto err_init_dbg;
+ 
+ 	return 0;
+ err_init_dbg:
+-	rro_exit_msdu_page(trans);
+ err_init_msdu_page:
+ #ifdef CONFIG_RRO_PRELINK
+-	rro_exit_free_pool_tk(trans);
++	if (trans->rro_mode == HW_RRO_V3_0_PRE_LINK)
++		rro_exit_free_pool_tk(trans);
+ err_init_free_pool:
+ #endif
+-	rro_exit_ddr(trans);
+-err_init_ddr:
++err_init_ddr:
++	/* One owner for the coherent arrays, including partial allocation. */
++	rro_exit_ddr(trans);
+ 	return ret;
+ }
+ 
+ int rro_sw_exit(struct pci_trans *trans)
