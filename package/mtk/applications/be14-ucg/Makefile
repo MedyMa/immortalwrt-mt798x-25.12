@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=be14-ucg
 PKG_VERSION:=1.0
-PKG_RELEASE:=113
+PKG_RELEASE:=115
 PKG_LICENSE:=GPL-2.0-or-later
 PKG_FILE_DEPENDS:=$(CURDIR)/src $(CURDIR)/files
 
@@ -13,7 +13,12 @@ define Package/be14-ucg
   CATEGORY:=Network
   TITLE:=UniFi inform client for the BPI-R4 BE14
   DEPENDS:=+ip-full +ip-bridge +kmod-macvlan +unshare +mtwifi-cfg +libubus-lua +rpcd +rpcd-mod-iwinfo +rpcd-mod-luci +umdns +python3-cryptography +jsonfilter +python3-urllib +python3-openssl +python3-codecs +python3-ctypes +ca-bundle
-  EXTRA_DEPENDS:=mtwifi-cfg (>=1-r31), be14-wext-link-stats-v1 (>=1), rpcd-mod-iwinfo (>=2026.10.04~d99f703e-r8)
+  # The ABI is encoded in the capability name. Standalone APKs may
+  # provide it without the driver package version. The provider exists
+  # only after WEXT configuration, so keep this a runtime dependency.
+ifeq ($(DUMP),)
+  DEPENDS+=be14-wext-link-stats-v1
+endif
 endef
 
 define Package/be14-ucg/conffiles
