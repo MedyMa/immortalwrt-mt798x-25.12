@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mtk-tops-accounting
 PKG_VERSION:=0.2
-PKG_RELEASE:=10
+PKG_RELEASE:=11
 PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
@@ -23,7 +23,7 @@ endef
 
 define Build/Prepare
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)
-	$(CP) ./src/status.c $(PKG_BUILD_DIR)/
+	$(CP) ./src/status.c ./src/display-cache.h $(PKG_BUILD_DIR)/
 endef
 
 define Build/Compile
@@ -37,6 +37,8 @@ define Package/mtk-tops-accounting/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/mtk-tops-status $(1)/usr/bin/
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/mtk-npu-usage $(1)/usr/bin/
+	$(LN) mtk-tops-status $(1)/usr/bin/mtk-tops-display
+	$(LN) mtk-tops-status $(1)/usr/bin/mtk-ppe-summary
 endef
 
 $(eval $(call BuildPackage,mtk-tops-accounting))

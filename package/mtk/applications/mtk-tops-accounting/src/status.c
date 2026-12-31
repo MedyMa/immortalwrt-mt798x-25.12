@@ -25,6 +25,7 @@
 #define NPU SYSROOT "/proc/npu/"
 #define HNAT SYSROOT "/sys/kernel/debug/hnat/"
 #define LEN(a) (sizeof(a) / sizeof((a)[0]))
+#include "display-cache.h"
 
 #ifdef MTK_USAGE_ONLY
 static char buf[512 + 1];
@@ -259,11 +260,8 @@ static bool percent(char *s, bool precise, unsigned int *value)
 	return true;
 }
 
-static const char *sample(unsigned int cores[5])
+static const char *sample_cores(unsigned int cores[5])
 {
-	if (read_node(NPU "telemetry-capabilities", 128, false) ||
-	    strcmp(buf, "schema=1 mailbox_bounded=1 utilization_cores=5"))
-		return "driver_unsupported";
 	bool precise = true;
 	const char *error = read_node(NPU "cpu-utilization-milli", 512, false);
 	/* Only older drivers lack the precise endpoint. Never issue another
@@ -299,6 +297,58 @@ static const char *sample(unsigned int cores[5])
 	return seen == 31 ? NULL : "invalid";
 }
 
+static const char *sample(unsigned int cores[5])
+{
+	if (read_node(NPU "telemetry-capabilities", 128, false) ||
+	    strcmp(buf, "schema=1 mailbox_bounded=1 utilization_cores=5"))
+		return "driver_unsupported";
+	return sample_cores(cores);
+}
+
+/* Keep real-time admission independent of this display cache. Cache the
+ * completed five-core sample only, starting its age before the first read. */
+#define NPU_DISPLAY_TTL 1000U
+static bool cores_valid(const unsigned int cores[5])
+{
+	for (size_t i = 0; i < LEN(names); i++)
+		if (cores[i] > 100000)
+			return false;
+	return true;
+}
+
+static const char *display_sample(unsigned int cores[5])
+{
+	/* A cached sample is not valid once the provider has disappeared. */
+	if (read_node(NPU "telemetry-capabilities", 128, false) ||
+	    strcmp(buf, "schema=1 mailbox_bounded=1 utilization_cores=5") ||
+	    (access(NPU "cpu-utilization-milli", R_OK) &&
+	     access(NPU "cpu-utilization", R_OK)))
+		return "driver_unsupported";
+	int dir = cache_dir();
+	if (dir < 0)
+		return "read_failed";
+	const char *error = NULL;
+	if (cache_read(dir, "usage", cores, 5 * sizeof(*cores), NPU_DISPLAY_TTL) ==
+	    5 * sizeof(*cores) && cores_valid(cores))
+		goto done;
+	int lock = cache_lock(dir, "usage.lock");
+	if (cache_read(dir, "usage", cores, 5 * sizeof(*cores), NPU_DISPLAY_TTL) !=
+	    5 * sizeof(*cores) || !cores_valid(cores)) {
+		error = "read_failed";
+		if (lock >= 0) {
+			uint64_t tick = boot_ms();
+			error = sample_cores(cores);
+			if (!error)
+				cache_write(dir, "usage", cores, 5 * sizeof(*cores), tick);
+		}
+	}
+	if (lock >= 0)
+		close(lock);
+done:
+	close(dir);
+	return error;
+}
+
 static unsigned int mean_milli(const unsigned int cores[5])
 {
 	unsigned int total = 0;
@@ -309,10 +359,10 @@ static unsigned int mean_milli(const unsigned int cores[5])
 
 /* Short-lived load probes do not need the full status JSON tree or libjson-c.
  * Only fixed keys, unsigned values and sample()'s literal errors reach stdout. */
-static int print_usage(void)
+static int print_usage(bool display)
 {
 	unsigned int cores[5] = {0};
-	const char *error = sample(cores);
+	const char *error = display ? display_sample(cores) : sample(cores);
 	if (error)
 		return printf("{\"schema\":1,\"available\":false,\"unit\":\"mean_core_busy_percent\","
 		              "\"coverage\":\"%s\"}\n", error) < 0;
@@ -323,10 +373,10 @@ static int print_usage(void)
 }
 
 #ifndef MTK_USAGE_ONLY
-static Json *utilization(bool ready)
+static Json *utilization(bool ready, bool display)
 {
 	unsigned int cores[5] = {0};
-	const char *error = ready ? sample(cores) : "driver_not_ready";
+	const char *error = ready ? (display ? display_sample(cores) : sample(cores)) : "driver_not_ready";
 	Json *u = object();
 	flag(u, "available", !error);
 	text(u, "unit", "mean_core_busy_percent");
@@ -393,7 +443,7 @@ static bool recent_return(Json *state, Json *tunnels, Json *dma, Json *out)
 	return true;
 }
 
-static Json *npu_state(Json *tunnels, Json *dma)
+static Json *npu_state(Json *tunnels, Json *dma, bool display)
 {
 	glob_t paths = {0};
 	bool present = false, ready = false, alive = false, verified = false;
@@ -454,7 +504,7 @@ static Json *npu_state(Json *tunnels, Json *dma)
 	text(out, "coverage", error ? error : "complete");
 	flag(out, "packet_offload_verified", verified);
 	text(out, "verification_scope", "rx_dma_tunnel_reason_5s");
-	put(out, "utilization", utilization(ready && alive));
+	put(out, "utilization", utilization(ready && alive, display));
 	return out;
 }
 
@@ -785,7 +835,7 @@ static const char *ledger_coverage(void)
 	return polling ? "complete" : "poll_disabled";
 }
 
-static Json *accounting(void)
+static Json *accounting(bool display)
 {
 	Json *out = object();
 	const char *error = read_node(SYSROOT "/proc/sys/net/netfilter/nf_conntrack_acct", 32, false);
@@ -795,9 +845,15 @@ static Json *accounting(void)
 		flag(out, "conntrack_accounting_enabled", !strcmp(buf, "1"));
 	text(out, "conntrack_setting_coverage", error ? error : "complete");
 	/* Three PPE rows include the per-stage IPv6 and WHNAT counters. */
-	error = read_text(HNAT "accounting", 32768, false);
-	text(out, "hnat_ledger_snapshot", buf);
-	text(out, "hnat_ledger_coverage", error ? error : ledger_coverage());
+	if (display) {
+		/* Traffic already reads and reconciles this ledger independently.
+		 * Its display does not consume the full ledger text. */
+		text(out, "hnat_ledger_coverage", "not_requested");
+	} else {
+		error = read_text(HNAT "accounting", 32768, false);
+		text(out, "hnat_ledger_snapshot", buf);
+		text(out, "hnat_ledger_coverage", error ? error : ledger_coverage());
+	}
 	text(out, "app_byte_source", "conntrack_delta");
 	text(out, "wan_byte_source", "interface_counters");
 	text(out, "tops_counter_unit", "setup_events");
@@ -941,6 +997,109 @@ static const char *buckets(Json *rows)
 		number(row, "ge3", v[11] + v[12]);
 	}
 	return *cursor ? "invalid" : partial ? "partial" : "observed";
+}
+
+/* Provide the exact legacy text ABI to both PPE display consumers.
+ * One scan, not one per application; never read the MIB counters. */
+#define PPE_DISPLAY_TTL 2000U
+static bool ppe_text_valid(const char *raw, size_t n, bool *complete)
+{
+	static const char *const keys[] = {
+		"AVAILABLE", "ALL", "BIND", "IPV4", "IPV6", "OTHER",
+		"INVALID", "UNBOUND", "FIN", "BUCKET_B0", "BUCKET_B1",
+		"BUCKET_B2", "BUCKET_B3", "BUCKET_B4"
+	};
+	char copy[CACHE_MAX + 1], *cursor = copy;
+	uint64_t rows[3][LEN(keys)] = {{0}}, count;
+	unsigned seen[3] = {0};
+	*complete = true;
+
+	if (!n || n > CACHE_MAX || raw[n - 1] != '\n' || memchr(raw, 0, n))
+		return false;
+	memcpy(copy, raw, n);
+	copy[n] = 0;
+	char *line = next_line(&cursor);
+	if (!line || strcmp(line, "STATS_VERSION=2"))
+		return false;
+	line = next_line(&cursor);
+	if (!line || strncmp(line, "PPE_NUM=", 8) ||
+	    !decimal(line + 8, 3, &count) || !count)
+		return false;
+	while (*cursor) {
+		line = next_line(&cursor);
+		if (!line)
+			return false;
+		char *suffix = strstr(line, "_PPE");
+		if (!suffix || suffix[4] < '0' || suffix[4] >= '0' + (int)count ||
+		    suffix[5] != '=')
+			return false;
+		unsigned i = suffix[4] - '0';
+		size_t j;
+		for (j = 0; j < LEN(keys); j++)
+			if (strlen(keys[j]) == (size_t)(suffix - line) &&
+			    !memcmp(line, keys[j], suffix - line))
+				break;
+		if (j == LEN(keys) || (seen[i] & (1U << j)) ||
+		    !decimal(suffix + 6, 65536, &rows[i][j]))
+			return false;
+		seen[i] |= 1U << j;
+	}
+	for (unsigned i = 0; i < count; i++) {
+		uint64_t *v = rows[i];
+		const unsigned base = 0x3f, state = 0x1c0, buckets = 0x3e00;
+		if (seen[i] == 1 && !v[0]) {
+			*complete = false;
+			continue;
+		}
+		if (v[0] != 1 || (seen[i] & base) != base || !v[1] ||
+		    v[2] > v[1] || v[2] != v[3] + v[4] + v[5])
+			return false;
+		if ((seen[i] & state) && ((seen[i] & state) != state ||
+		    v[2] + v[6] + v[7] + v[8] != v[1]))
+			return false;
+		if ((seen[i] & buckets) && ((seen[i] & buckets) != buckets ||
+		    4 * (v[9] + v[10] + v[11] + v[12] + v[13]) != v[1] ||
+		    v[10] + 2*v[11] + 3*v[12] + 4*v[13] != v[2]))
+			return false;
+	}
+	return true;
+}
+
+static size_t fresh_ppe(bool *complete)
+{
+	if (read_node(HNAT "hnat_stats", CACHE_MAX - 1, false) || trailing != 1)
+		return 0;
+	size_t n = strlen(buf);
+	buf[n++] = '\n';
+	return ppe_text_valid(buf, n, complete) ? n : 0;
+}
+
+static int print_ppe(void)
+{
+	if (access(HNAT "hnat_stats", R_OK))
+		return 1;
+	int dir = cache_dir();
+	if (dir < 0)
+		return 1;
+	bool complete;
+	size_t n = cache_read(dir, "ppe", buf, CACHE_MAX, PPE_DISPLAY_TTL);
+	if (!ppe_text_valid(buf, n, &complete) || !complete) {
+		int lock = cache_lock(dir, "ppe.lock");
+		n = cache_read(dir, "ppe", buf, CACHE_MAX, PPE_DISPLAY_TTL);
+		if (!ppe_text_valid(buf, n, &complete) || !complete) {
+			n = 0;
+			if (lock >= 0) {
+				uint64_t tick = boot_ms();
+				n = fresh_ppe(&complete);
+				if (n && complete)
+					cache_write(dir, "ppe", buf, n, tick);
+			}
+		}
+		if (lock >= 0)
+			close(lock);
+	}
+	close(dir);
+	return !n || fwrite(buf, 1, n, stdout) != n;
 }
 
 struct flow_row {
@@ -1386,18 +1545,22 @@ static Json *snapshot_status(unsigned limit)
 	return out;
 }
 
-static Json *status(void)
+static Json *status(bool display)
 {
 	Json *out = object(), *tunnels = entries(false), *dma = entries(true);
 	number(out, "schema", 4);
 	read_text(SYSROOT "/proc/device-tree/model", 257, true);
 	text(out, "platform", strlen(buf) > 256 ? "" : buf);
-	put(out, "npu", npu_state(tunnels, dma));
+	put(out, "npu", npu_state(tunnels, dma, display));
 	put(out, "tunnels", tunnels);
 	put(out, "dataplane", dma);
-	put(out, "accounting", accounting());
-	put(out, "flow_diagnostics", optional(HNAT "flow_diagnostics", 65536, "hnat_owner_ledger"));
-	put(out, "firmware_communication", optional(NPU "communication", 4096, "host_mailbox_transport"));
+	put(out, "accounting", accounting(display));
+	Json *rows;
+	if (!display || (field(tunnels, "entries", json_type_array, &rows) &&
+			 json_object_array_length(rows)))
+		put(out, "flow_diagnostics", optional(HNAT "flow_diagnostics", 65536, "hnat_owner_ledger"));
+	if (!display)
+		put(out, "firmware_communication", optional(NPU "communication", 4096, "host_mailbox_transport"));
 	return out;
 }
 
@@ -1412,14 +1575,26 @@ int main(int argc, char **argv)
 	if (sigaction(SIGALRM, &sa, NULL))
 		return 1;
 #ifdef MTK_USAGE_ONLY
-	return print_usage();
+	if (argc > 2 || (argc == 2 && strcmp(argv[1], "--display")))
+		return 2;
+	return print_usage(argc == 2);
 #else
 	const char *base = strrchr(argv[0], '/');
 	base = base ? base + 1 : argv[0];
-	if (!strcmp(base, "mtk-npu-usage"))
-		return print_usage();
+	if (!strcmp(base, "mtk-npu-usage")) {
+		if (argc > 2 || (argc == 2 && strcmp(argv[1], "--display")))
+			return 2;
+		return print_usage(argc == 2);
+	}
+	if (!strcmp(base, "mtk-ppe-summary"))
+		return argc == 1 ? print_ppe() : 2;
 	Json *out;
-	if (argc >= 2 && !strcmp(argv[1], "--tops")) {
+	if (!strcmp(base, "mtk-tops-display")) {
+		if (argc != 1)
+			return 2;
+		out = status(true);
+	}
+	else if (argc >= 2 && !strcmp(argv[1], "--tops")) {
 		if (argc != 2)
 			return 2;
 		out = probe_status();
@@ -1433,7 +1608,7 @@ int main(int argc, char **argv)
 	} else if (argc == 2 && !strcmp(argv[1], "--snapshot"))
 		out = snapshot_status(0);
 	else if (argc == 1)
-		out = status();
+		out = status(false);
 	else
 		return 2;
 	const char *data = json_object_to_json_string_ext(out, JSON_C_TO_STRING_PLAIN);

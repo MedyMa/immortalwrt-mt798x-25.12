@@ -209,7 +209,13 @@ local methods = {
 				set_ppe_value("ALL", ppe, value)
 			end
 
-			local fd = io.open(ppe_path, 'r')
+			local shared = ppe_path == "/sys/kernel/debug/hnat/hnat_stats" and fs.access("/usr/bin/mtk-ppe-summary")
+			local fd
+			if shared then
+				fd = io.popen("/usr/bin/mtk-ppe-summary", "r")
+			else
+				fd = io.open(ppe_path, "r")
+			end
 
 			if fd then
 				for line in fd:lines() do
@@ -252,7 +258,8 @@ local methods = {
 						parse_compact_ppe_line(line)
 					end
 				end
-				fd:close()
+				local ok = fd:close()
+				if shared and not ok then ppe_stat = {} end
 			end
 
 			if ppe_stat.STATS_VERSION == "2" then
