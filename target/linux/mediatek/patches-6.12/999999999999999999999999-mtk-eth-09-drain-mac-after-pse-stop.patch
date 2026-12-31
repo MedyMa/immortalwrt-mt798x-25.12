@@ -120,7 +120,7 @@ Original-author: Bo-Cun Chen <bc-bocun.chen@mediatek.com>
  	/* adjust PPE configurations to prepare for reset */
 --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
 +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
-@@ -1933,16 +1933,11 @@
+@@ -1937,16 +1937,11 @@
  		mtk_w32(eth, config, PSE_PPE_DROP(2));
  }
  

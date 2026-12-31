@@ -1,12 +1,13 @@
 --- a/wlan_hwifi/bus/mtk_wed.c
 +++ b/wlan_hwifi/bus/mtk_wed.c
-@@ -1191,17 +1191,27 @@
+@@ -1191,42 +1191,88 @@
  wed_start(void *hw)
  {
  	struct wed_trans *trans = to_wed_trans(hw);
 -
 +	int ret;
  
++	clear_bit(BUS_TRANS_FLAG_WARP_STOPPED, &to_bus_trans(hw)->flag);
  	if (trans->enable) {
  		if (trans->wed_ver == 1)
  			wed_v1_compatible_mode_config(to_bus_trans(hw), trans->wifi_hw);
@@ -15,7 +16,23 @@
 +
 +		if (ret)
 +			return ret;
++#ifdef WARP_HAS_CHECKED_DMA_START
++		ret = warp_dma_start_checked(hw);
++		if (ret) {
++			/* Use the local SER stop path, including this unstarted bus.
++			 * A full interface exit would halt WO and discard live rings.
++			 */
++			if (test_bit(HWIFI_STATE_RESET, &to_hw_dev(trans)->state)) {
++				set_bit(BUS_TRANS_FLAG_STOP_PENDING, &to_bus_trans(hw)->flag);
++				return -EINPROGRESS;
++			}
++			warp_dma_handler(hw, WARP_DMA_DISABLE);
++			warp_ring_exit(hw);
++			return ret;
++		}
++#else
  		warp_dma_handler(hw, WARP_DMA_TXRX);
++#endif
  	}
  
 -	if (trans->dma_ops->start)
@@ -24,6 +41,15 @@
 +		ret = trans->dma_ops->start(hw);
 +
 +		if (ret && trans->enable) {
++#if defined(WARP_HAS_CHECKED_DMA_START) && (WARP_VERSION(3, 0) <= WARP_VERSION_CODE)
++			/* Use the local SER stop path, including this unstarted bus.
++			 * A full interface exit would halt WO and discard live rings.
++			 */
++			if (test_bit(HWIFI_STATE_RESET, &to_hw_dev(trans)->state)) {
++				set_bit(BUS_TRANS_FLAG_STOP_PENDING, &to_bus_trans(hw)->flag);
++				return -EINPROGRESS;
++			}
++#endif
 +			warp_dma_handler(hw, WARP_DMA_DISABLE);
 +			warp_ring_exit(hw);
 +		}
@@ -32,9 +58,56 @@
  	return 0;
  }
  
+ static void
+ wed_stop(void *hw)
+ {
+ 	struct wed_trans *trans = to_wed_trans(hw);
+ 	struct mtk_hw_dev *dev = to_hw_dev(trans);
++	bool warp_stopped = false;
+ 
+ 	if (trans->enable) {
+ 		if (!test_bit(HWIFI_STATE_RESET, &dev->state)) {
+ 			warp_dma_handler(hw, WARP_DMA_DISABLE);
+ 			warp_ring_exit(hw);
+ 		} else {
+ #if (WARP_VERSION(3, 0) <= WARP_VERSION_CODE)
+-			if (warp_reset_handler(hw, WIFI_ERR_RECOV_STOP_PDMA0))
+-				set_bit(HWIFI_STATE_RESET_FAILED, &dev->state);
++			/* WARP may have already released its buffers while PCI
++			 * alone timed out. Retry only the unfinished engine. */
++			if (test_and_clear_bit(BUS_TRANS_FLAG_WARP_STOPPED, &to_bus_trans(hw)->flag) ||
++			    !warp_reset_handler(hw, WIFI_ERR_RECOV_STOP_PDMA0)) {
++				warp_stopped = true;
++			} else {
++				set_bit(BUS_TRANS_FLAG_STOP_PENDING, &to_bus_trans(hw)->flag);
++				set_bit(HWIFI_STATE_RESET_FAILED, &dev->state);
++			}
+ #else
+ 			warp_ser_handler(hw, WIFI_ERR_RECOV_STOP_PDMA0);
+ #endif
+ 		}
+ 	}
+ 
+ 	if (trans->dma_ops->stop)
+ 		trans->dma_ops->stop(hw);
++	if (warp_stopped && test_bit(BUS_TRANS_FLAG_STOP_PENDING, &to_bus_trans(hw)->flag))
++		set_bit(BUS_TRANS_FLAG_WARP_STOPPED, &to_bus_trans(hw)->flag);
+ }
+ 
+ static int
 --- a/wlan_hwifi/bus.c
 +++ b/wlan_hwifi/bus.c
-@@ -271,13 +271,17 @@
+@@ -261,7 +261,8 @@
+ 		if (test_bit(BUS_TRANS_FLAG_MASTER, &trans->flag)) {
+ 			ret = mtk_hw_set_driver_own(trans->dev, trans, false);
+ 			if (ret)
+-				break;
++				dev_warn(to_device(trans),
++					 "FW handoff failed (%d), draining remaining buses\n", ret);
+ 		}
+ next:
+ 		trans = trans->next;
+@@ -271,13 +272,17 @@
  int
  mtk_bus_start_device(struct mtk_bus_trans *trans)
  {
@@ -53,3 +126,93 @@
  			break;
  		}
  		set_bit(BUS_TRANS_FLAG_START, &trans->flag);
+@@ -291,10 +296,11 @@
+ mtk_bus_stop_device(struct mtk_bus_trans *trans)
+ {
+ 	while (trans) {
+-		if (!test_bit(BUS_TRANS_FLAG_START, &trans->flag))
+-			goto next;
+-
+-		clear_bit(BUS_TRANS_FLAG_START, &trans->flag);
++		bool started = test_and_clear_bit(BUS_TRANS_FLAG_START, &trans->flag);
++		bool pending = test_and_clear_bit(BUS_TRANS_FLAG_STOP_PENDING, &trans->flag);
++
++		if (!started && !pending)
++			goto next;
+ 		mtk_bus_dma_stop(trans);
+ next:
+ 		trans = trans->next;
+--- a/wlan_hwifi/bus.h
++++ b/wlan_hwifi/bus.h
+@@ -290,7 +290,9 @@
+ 	BUS_TRANS_FLAG_START,
+ 	BUS_TRANS_FLAG_BA_OFFLOAD,
+ 	BUS_TRANS_FLAG_TX_OFFLOAD,
+ 	BUS_TRANS_FLAG_RX_OFFLOAD,
++	BUS_TRANS_FLAG_STOP_PENDING,
++	BUS_TRANS_FLAG_WARP_STOPPED,
+ 	BUS_TRANS_MAX,
+ };
+ 
+--- a/wlan_hwifi/mac_ops_connac.c
++++ b/wlan_hwifi/mac_ops_connac.c
+@@ -222,9 +222,15 @@
+ 	struct mtk_hw_dev *dev = phy->hw_dev;
+ 	int ret = 0;
+ 
+-	if (enable) {
+-		mtk_bus_stop_device(dev->bus_trans);
+-		ret = mtk_tk_init(dev);
++	/* The PCI functions share HWIFI tokens. Do not tear them down or
++	 * reinitialise them while either WED still owns its old rings.
++	 */
++	mtk_bus_stop_device(dev->bus_trans);
++	if (test_bit(HWIFI_STATE_RESET_FAILED, &dev->state))
++		return -EBUSY;
++
++	if (enable) {
++		ret = mtk_tk_init(dev);
+ 		if (ret)
+ 			goto err_tk_init;
+ 
+@@ -244,8 +250,7 @@
+ 		if (ret)
+ 			goto err_bus_init_after_fwdl;
+ 	} else {
+-		mtk_bus_stop_device(dev->bus_trans);
+ 		mtk_bus_exit_device(dev->bus_trans);
+ 		mtk_tk_exit(dev);
+ 	}
+ 
+@@ -253,6 +258,12 @@
+ err_bus_init_after_fwdl:
+ 	mtk_bus_stop_device(dev->bus_trans);
+ err_bus_start:
++	/* A failed unwind still owns shared tokens. On a ready timeout
++	 * the watchdog must resume with stop, even if WED drained now.
++	 */
++	if (test_and_clear_bit(HWIFI_STATE_RESET_FAILED, &dev->state) ||
++	    (ret == -EINPROGRESS && test_bit(HWIFI_STATE_RESET, &dev->state)))
++		return -EINPROGRESS;
+-	mtk_bus_exit_device(dev->bus_trans);
+ err_bus_init:
++	mtk_bus_exit_device(dev->bus_trans);
+ err_bus_preinit:
+--- a/wlan_hwifi/bus/mtk_pci_dma.c
++++ b/wlan_hwifi/bus/mtk_pci_dma.c
+@@ -2287,8 +2287,14 @@
+ pci_dma_stop(void *hw)
+ {
+ 	struct pci_trans *trans = to_pci_trans(hw);
++	struct mtk_hw_dev *dev = to_hw_dev(trans);
+ 
+-	pci_chip_dma_disable(trans);
++	/* The chip poll returns a positive value on timeout. Keep both
++	 * functions and their shared tokens live until DMA has stopped. */
++	if (pci_chip_dma_disable(trans) && dev && test_bit(HWIFI_STATE_RESET, &dev->state)) {
++		set_bit(BUS_TRANS_FLAG_STOP_PENDING, &to_bus_trans(hw)->flag);
++		set_bit(HWIFI_STATE_RESET_FAILED, &dev->state);
++	}
+ }
+ 
+ static void
