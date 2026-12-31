@@ -373,10 +373,6 @@ int hnat_tops_snapshot_show(struct seq_file *m, void *unused)
 		else
 			seq_printf(m, "peak_ppe=%u slot=unknown\n", i);
 	}
-#if defined(CONFIG_NF_HNAT_CT_SOURCES) && defined(CONFIG_MEDIATEK_NETSYS_V3)
-	hnat_cps_summary(m);
-	err = hnat_cps_show(m);
-#endif
 out:
 	mutex_unlock(&hnat_tops_mutex);
 	return err;

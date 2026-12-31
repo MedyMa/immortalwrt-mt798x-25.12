@@ -7,8 +7,6 @@
  * The normal parsers and final descriptor/route checks remain mandatory.
  */
 #if defined(CONFIG_NF_HNAT_CT_SOURCES) && defined(CONFIG_MEDIATEK_NETSYS_V3)
-#include "hnat_cps.h"
-
 static void hnat_reject(struct sk_buff *skb, const struct net_device *out,
 			enum nf_hnat_reason reason)
 {
@@ -31,7 +29,6 @@ static bool hnat_defer_learning(struct sk_buff *skb, const struct net_device *ou
 	enum ip_conntrack_info info;
 	struct nf_conn *ct;
 	struct nf_hnat_pool *p;
-	unsigned long cps_until = 0;
 	u32 epoch, level, id = skb_hnat_ppe(skb);
 	bool same, defer = false;
 
@@ -92,17 +89,9 @@ static bool hnat_defer_learning(struct sk_buff *skb, const struct net_device *ou
 		defer = t->arb.owner == HNAT_LEASED;
 		goto done;
 	}
-	if (unlikely(hnat_ip_cps_enabled && hnat_ip_cps_limit))
-		epoch = atomic_read(&nf_hnat_arb.epoch);
 	same = t->arb.counted && t->arb.epoch == epoch && t->arb.ppe == id &&
 	       t->arb.out == out->ifindex && t->arb.dir == CTINFO2DIR(info);
-	/* A clear reason with a future deadline is the first-candidate
-	 * hold only. Neither direction can cancel or extend that window.
-	 */
-	if ((same || (unlikely(hnat_ip_cps_enabled && hnat_ip_cps_limit) &&
-		      t->arb.counted && t->arb.epoch == epoch &&
-		      t->arb.reason == HNAT_CLEAR && !t->arb.offered)) &&
-	    time_before(jiffies, t->arb.until)) {
+	if (same && time_before(jiffies, t->arb.until)) {
 		defer = true;
 		goto done;
 	}
@@ -115,8 +104,6 @@ static bool hnat_defer_learning(struct sk_buff *skb, const struct net_device *ou
 		goto done;
 	}
 	if (!t->arb.counted) {
-		if (unlikely(hnat_ip_cps_enabled) && !t->sources.invalid)
-			defer = hnat_cps_first(ct, frame->protocol, epoch, &cps_until);
 		atomic64_inc(&p->candidates);
 		t->arb.first = jiffies;
 		WRITE_ONCE(t->arb.counted, 1);
@@ -133,13 +120,6 @@ static bool hnat_defer_learning(struct sk_buff *skb, const struct net_device *ou
 		WRITE_ONCE(t->arb.ppe, id);
 	}
 	WRITE_ONCE(t->arb.offered, 0);
-	if (defer) {
-		/* Leave ownership and software lease eligibility unchanged.
-		 * This is neither a hardware failure nor a pressure offer.
-		 */
-		WRITE_ONCE(t->arb.until, cps_until);
-		goto done;
-	}
 	WRITE_ONCE(t->arb.until, jiffies);
 	/* Pressure alone must not strand a flow on the normal stack.
 	 * Keep the hardware attempt when no selective lease can be issued.

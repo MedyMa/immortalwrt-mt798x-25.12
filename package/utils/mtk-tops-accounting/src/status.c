@@ -993,11 +993,6 @@ static bool metrics(char *line, Json *out, const char *const *keys, size_t count
 	return true;
 }
 
-static const char *const cps_keys[] = {
-	"ip_cps_enabled", "ip_cps_limit", "ip_cps_policy_blocked", "ip_cps_candidates",
-	"ip_cps_deferred", "ip_cps_collisions", "ip_cps_overflow"
-};
-
 static bool diagnostics(char *line, char *cursor, Json *out)
 {
 	static const char *const poll[] = {"poll_ppe", "poll_reads", "poll_coalesced", "coalesce_enabled"};
@@ -1022,17 +1017,10 @@ static bool diagnostics(char *line, char *cursor, Json *out)
 		put(row, "peak", hot);
 		if (!line || !metrics(line, hot, peak, strstr(line, " slot=unknown") ? 2 : LEN(peak), i, 1))
 			return false;
-		line = next_line(&cursor);
-		if (!line || strncmp(line, "poll_ppe=", 9))
-			break;
+		if (i < 2)
+			line = next_line(&cursor);
 	}
-	if (line) {
-		Json *policy = object();
-		put(out, "cps", policy);
-		if (!metrics(line, policy, cps_keys, LEN(cps_keys), -1, LEN(cps_keys)))
-			return false;
-	}
-	return true;
+	return !*cursor;
 }
 
 /* Subtract each independent projection from the same interval. */
@@ -1161,6 +1149,7 @@ static const char *snapshot_total(Json *out, char *record, unsigned limit)
 	if (stamp[0] != 1 || !stamp[1] || !stamp[2] || stamp[2] > stamp[3] ||
 	    stamp[3] > stamp[4] || stamp[4] - stamp[3] != stamp[5] || stamp[7] != 3000000000ULL ||
 	    health[0] < health[1] || health[2] > 1 || health[3] > health[2] ||
+	    health[4] != 128 || health[5] != 4 ||
 	    values[2] > values[0] || values[3] > values[1])
 		return "invalid";
 	if (clock_gettime(CLOCK_BOOTTIME, &ts))
@@ -1226,7 +1215,7 @@ static const char *tops_fields(Json *data)
 		"magic", "version", "ppe_mask", "foe_cnt", "mode_flags", "acct_off",
 		"evt_prod", "dirty_bm_off", "dirty_bm_words", "ka_coalesced", "v4_magic",
 		"v4_idle_thresh", "v4_idle_marked", "v4_idle_revived", "v4_agg_updates",
-		"v4_agg_overflow", "v4_cps_limit", "v4_cps_passed", "v4_cps_dropped"
+		"v4_agg_overflow"
 	};
 	static const char *const core[] = {
 		"hb", "mib_ok", "mib_err", "ka_rx", "ka_hit", "other", "last_foe", "last_crsn"
@@ -1273,6 +1262,17 @@ static const char *tops_fields(Json *data)
 		if (strcmp(key, "shm_pa"))
 			text(data, key, v);
 	}
+	/* Reference firmware 0.5.0.2 has three legacy trailing counters.
+	 * Consume only for wire-format validation; never export them. */
+	static const char *const legacy[] = {
+		"v4_cps_limit", "v4_cps_passed", "v4_cps_dropped"
+	};
+	for (unsigned i = 0; i < LEN(legacy); i++) {
+		char *line = next_line(&cursor), *v;
+		if (!line || !snapshot_fields(line, legacy + i, &v, 1) ||
+		    !decimal(v, UINT32_MAX, NULL))
+			return "invalid";
+	}
 	Json *cores = json_object_new_array();
 	put(data, "cores", cores);
 	for (int i = 0; i < 5; i++) {
@@ -1295,69 +1295,8 @@ static const char *tops_fields(Json *data)
 	return *cursor ? "unsupported" : "observed";
 }
 
-/* Privileged, explicit query only. The kernel reports learning candidates
- * in the current and preceding windows, not packets or exact CT creations. */
-static const char *cps_fields(Json *data, char *record)
-{
-	static const char *const fields[] = {"family", "source", "window_s", "candidates", "deferred"};
-	static const char *const footer[] = {"ip_cps_rows", "ip_cps_truncated", "ip_cps_omitted"};
-	char *v[LEN(cps_keys)], *line = next_line(&record);
-	uint64_t s[LEN(cps_keys)], n, truncated, omitted;
-	if (!line || strcmp(line, "version=1 source=host_ppe_deltas scope=init_net_zone0_routed_tcp_udp "
-	                    "key_tuple=original comparison_only=1 clock=boottime"))
-		return "unsupported";
-	while ((line = next_line(&record)) && strncmp(line, "ip_cps_", 7))
-		;
-	if (!line)
-		return "unavailable";
-	if (!snapshot_fields(line, cps_keys, v, LEN(cps_keys)))
-		return "invalid";
-	for (unsigned i = 0; i < LEN(cps_keys); i++) {
-		if (!decimal(v[i], UINT64_MAX, &s[i]))
-			return "invalid";
-		text(data, cps_keys[i], v[i]);
-	}
-	if (s[0] > 1 || s[1] > UINT32_MAX || s[2] > 1 || s[4] > s[3])
-		return "invalid";
-	if (!s[0])
-		return *record ? "invalid" : "disabled";
-	Json *rows = json_object_new_array();
-	put(data, "sources", rows);
-	unsigned count = 0;
-	struct { unsigned char addr[16]; uint64_t window; int af; } seen[64];
-	while ((line = next_line(&record)) && !strncmp(line, "ip_cps_source ", 14)) {
-		uint64_t candidates, deferred;
-		if (count >= LEN(seen) || !snapshot_fields(line + 14, fields, v, LEN(fields)))
-			return "invalid";
-		int af = !strcmp(v[0], "4") ? AF_INET : !strcmp(v[0], "6") ? AF_INET6 : 0;
-		if (!af || inet_pton(af, v[1], seen[count].addr) != 1 ||
-		    !decimal(v[2], UINT64_MAX, &seen[count].window) ||
-		    !decimal(v[3], UINT64_MAX, &candidates) || !candidates ||
-		    !decimal(v[4], UINT64_MAX, &deferred) ||
-		    deferred != (s[1] && candidates > s[1] ? candidates - s[1] : 0))
-			return "invalid";
-		seen[count].af = af;
-		for (unsigned j = 0; j < count; j++)
-			if (af == seen[j].af && seen[j].window == seen[count].window &&
-			    !memcmp(seen[count].addr, seen[j].addr, af == AF_INET ? 4 : 16))
-				return "invalid";
-		Json *row = object();
-		json_object_array_add(rows, row);
-		for (unsigned j = 0; j < LEN(fields); j++)
-			text(row, fields[j], v[j]);
-		count++;
-	}
-	if (!line || *record || !snapshot_fields(line, footer, v, LEN(footer)) ||
-	    !decimal(v[0], 64, &n) || n != count ||
-	    !decimal(v[1], 1, &truncated) || !decimal(v[2], 1024 - n, &omitted) ||
-	    truncated != !!omitted || (omitted && n != 64))
-		return "invalid";
-	number(data, "omitted", omitted);
-	return omitted || s[5] || s[6] ? "partial" : "observed";
-}
-
 /* One open per query so header, directions and keys share a generation. */
-static const char *read_snapshot(Json *out, unsigned limit, bool cps)
+static const char *read_snapshot(Json *out, unsigned limit)
 {
 	const size_t cap = 256 * 1024;
 	char *record = malloc(cap + 1);
@@ -1397,18 +1336,18 @@ static const char *read_snapshot(Json *out, unsigned limit, bool cps)
 	}
 	if (!error) {
 		record[used] = 0;
-		error = cps ? cps_fields(out, record) : snapshot_total(out, record, limit);
+		error = snapshot_total(out, record, limit);
 	}
 	free(record);
 	return error;
 }
 
-static Json *probe_status(bool cps)
+static Json *probe_status(void)
 {
 	Json *out = object(), *data = object();
-	const char *coverage = cps ? read_snapshot(data, 0, true) : tops_fields(data);
+	const char *coverage = tops_fields(data);
 	number(out, "schema", 1);
-	text(out, "source", cps ? "host_learning_candidates" : "hnat_tops_status");
+	text(out, "source", "hnat_tops_status");
 	text(out, "coverage", coverage);
 	text(out, "freshness", "unknown");
 	flag(out, "comparison_only", true);
@@ -1442,7 +1381,7 @@ static Json *snapshot_status(unsigned limit)
 	text(out, "clock", "boottime");
 	text(out, "rate_basis", "read_clear_deltas");
 	flag(out, "comparison_only", true);
-	const char *coverage = limit ? read_snapshot(out, limit, false) : snapshot_total(out, NULL, 0);
+	const char *coverage = limit ? read_snapshot(out, limit) : snapshot_total(out, NULL, 0);
 	text(out, "coverage", coverage);
 	return out;
 }
@@ -1480,10 +1419,10 @@ int main(int argc, char **argv)
 	if (!strcmp(base, "mtk-npu-usage"))
 		return print_usage();
 	Json *out;
-	if (argc >= 2 && (!strcmp(argv[1], "--tops") || !strcmp(argv[1], "--cps"))) {
+	if (argc >= 2 && !strcmp(argv[1], "--tops")) {
 		if (argc != 2)
 			return 2;
-		out = probe_status(!strcmp(argv[1], "--cps"));
+		out = probe_status();
 	} else if (argc == 2 && !strcmp(argv[1], "--buckets"))
 		out = bucket_status();
 	else if (argc >= 2 && !strcmp(argv[1], "--traffic")) {
@@ -1491,8 +1430,12 @@ int main(int argc, char **argv)
 		if (argc > 3 || (argc == 3 && (!decimal(argv[2], 50, &limit) || !limit)))
 			return 2;
 		out = snapshot_status((unsigned)limit);
-	} else
-		out = argc == 2 && !strcmp(argv[1], "--snapshot") ? snapshot_status(0) : status();
+	} else if (argc == 2 && !strcmp(argv[1], "--snapshot"))
+		out = snapshot_status(0);
+	else if (argc == 1)
+		out = status();
+	else
+		return 2;
 	const char *data = json_object_to_json_string_ext(out, JSON_C_TO_STRING_PLAIN);
 	int rc = !data || puts(data) == EOF;
 	json_object_put(out);
