@@ -202,7 +202,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  			hnat_account_resume(h, ppe_id);
  		pr_info("clear all foe entry\n");
  	} else {
-@@ -2346,7 +2346,7 @@ static const struct file_operations hnat_mape_toggle_fops = {
+@@ -2344,7 +2344,7 @@ static const struct file_operations hnat_mape_toggle_fops = {
  
  static int hnat_hook_toggle_read(struct seq_file *m, void *private)
  {
@@ -211,7 +211,7 @@ Upstream: https://github.com/mediatek/mtk-openwrt-feeds/commit/4ee9f9640bc0793fb
  
  	return 0;
  }
-@@ -2360,31 +2360,13 @@ static ssize_t hnat_hook_toggle_write(struct file *file, const char __user *buff
+@@ -2358,31 +2358,13 @@ static ssize_t hnat_hook_toggle_write(struct file *file, const char __user *buff
  				      size_t count, loff_t *data)
  {
  	char buf[8] = {0};

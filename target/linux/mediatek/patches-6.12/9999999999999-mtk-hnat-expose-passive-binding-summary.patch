@@ -8,10 +8,12 @@ yield during the scan. A userspace collector caches this bounded summary;
 it is table occupancy, not byte throughput or proof of complete offload.
 Use a nonblocking device mutex to exclude probe/removal without creating a
 deadlock with debugfs removal, and pass the inode context to single_open.
+For V3, report how many four-slot buckets contain zero through four BIND
+entries using the same IB1 samples. Keep the version 2 numeric format.
 
 --- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
 +++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
-@@ -1817,25 +1817,68 @@
+@@ -1817,25 +1817,87 @@
  }
  static int hnat_stats_read(struct seq_file *m, void *private)
  {
@@ -42,6 +44,9 @@ deadlock with debugfs removal, and pass the inode context to single_open.
 -		end = h->foe_table_cpu[i] + hnat_priv->foe_etry_num;
 -		while (entry < end) {
 -			if (entry->bfib1.state == dbg_entry_state)
++		unsigned int buckets[5] = {}, bucket_bind = 0, bin;
++		unsigned int states[4] = {};
++
 +		table = locked ? READ_ONCE(h->foe_table_cpu[i]) : NULL;
 +		if (!table) {
 +			seq_printf(m, "AVAILABLE_PPE%d=0\n", i);
@@ -55,9 +60,11 @@ deadlock with debugfs removal, and pass the inode context to single_open.
 +			 * age entries during this non-atomic table observation.
 +			 */
 +			ib1.raw = READ_ONCE(*(u32 *)&table[slot]);
++			states[ib1.bind.state]++;
 +			if (ib1.bind.state == BIND) {
  				cnt++;
 -			entry++;
++				bucket_bind++;
 +				switch (ib1.bind.pkt_type) {
 +				case IPV4_HNAPT:
 +				case IPV4_HNAT:
@@ -75,6 +82,11 @@ deadlock with debugfs removal, and pass the inode context to single_open.
 +					break;
 +				}
 +			}
++			/* A V3 hash selects four adjacent slots. */
++			if ((slot & 3) == 3) {
++				buckets[bucket_bind]++;
++				bucket_bind = 0;
++			}
 +			if (!(slot & 255))
 +				cond_resched();
  		}
@@ -88,6 +100,15 @@ deadlock with debugfs removal, and pass the inode context to single_open.
 +		seq_printf(m, "IPV4_PPE%d=%u\n", i, ipv4);
 +		seq_printf(m, "IPV6_PPE%d=%u\n", i, ipv6);
 +		seq_printf(m, "OTHER_PPE%d=%u\n", i, other);
++		seq_printf(m, "INVALID_PPE%d=%u\n", i, states[INVALID]);
++		seq_printf(m, "UNBOUND_PPE%d=%u\n", i, states[UNBIND]);
++		seq_printf(m, "FIN_PPE%d=%u\n", i, states[FIN]);
++		if (size && !(size & 3) && h->data &&
++		    h->data->version == MTK_HNAT_V3) {
++			for (bin = 0; bin < ARRAY_SIZE(buckets); bin++)
++				seq_printf(m, "BUCKET_B%u_PPE%d=%u\n",
++					   bin, i, buckets[bin]);
++		}
 +	}
 +
 +	if (locked)
@@ -95,7 +116,7 @@ deadlock with debugfs removal, and pass the inode context to single_open.
  	return 0;
  }
  
-@@ -1956,7 +1999,7 @@
+@@ -1956,7 +2018,7 @@
  
  static int hnat_stats_open(struct inode *inode, struct file *file)
  {

@@ -118,7 +118,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  int qos_dl_toggle = 1;
  int qos_ul_toggle = 1;
  int xlat_toggle;
-@@ -2618,9 +2621,12 @@
+@@ -2637,9 +2640,12 @@
  
  	if (!h)
  		return -ENODEV;
@@ -133,7 +133,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  	return 0;
  }
  
-@@ -2709,6 +2715,9 @@
+@@ -2728,6 +2734,9 @@
  		return -EFAULT;
  
  	buf[len] = '\0';
@@ -143,7 +143,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  
  	if (buf[0] == '0') {
  		pr_info("HQoS is going to be disabled!\n");
-@@ -2778,6 +2787,52 @@
+@@ -2797,6 +2806,52 @@
  	.release = single_release,
  };
  
@@ -196,7 +196,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  static int hnat_version_read(struct seq_file *m, void *private)
  {
  	pr_info("HNAT SW version : %s\nHNAT HW version : %d\n", HNAT_SW_VER, hnat_priv->data->version);
-@@ -3287,6 +3342,8 @@
+@@ -3306,6 +3361,8 @@
  			    &hnat_qos_toggle_fops);
  	debugfs_create_file("qos_status", 0444, root, h,
  			    &hnat_qos_status_fops);

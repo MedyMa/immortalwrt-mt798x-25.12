@@ -12,7 +12,7 @@
  bool hnat_diag_npu_entry(const struct foe_entry *entry);
 --- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_diag.c
 +++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_diag.c
-@@ -457,6 +457,381 @@
+@@ -473,6 +473,381 @@
  DEFINE_SHOW_ATTRIBUTE(hnat_diag);
  static struct dentry *diag_file;
  
@@ -394,7 +394,7 @@
  void hnat_diag_create(struct dentry *root)
  {
  	unsigned long flags;
-@@ -467,11 +842,27 @@
+@@ -484,11 +859,27 @@
  	WRITE_ONCE(diag_active_until, 0);
  	WRITE_ONCE(diag_has_rows, false);
  	spin_unlock_irqrestore(&diag_lock, flags);

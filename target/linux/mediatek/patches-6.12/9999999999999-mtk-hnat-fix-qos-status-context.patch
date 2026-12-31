@@ -7,7 +7,7 @@ clients can avoid the broken read ABI on older installed modules.
 
 --- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
 +++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
-@@ -2607,6 +2607,9 @@
+@@ -2626,6 +2626,9 @@
  {
  	struct mtk_hnat *h = m->private;
  
@@ -17,7 +17,7 @@ clients can avoid the broken read ABI on older installed modules.
  	seq_printf(m, "mode=%d\nuplink=%d\ndownlink=%d\ndscp_mapping=%d\n",
  		   qos_toggle, qos_ul_toggle, qos_dl_toggle, !!h->dscp_en);
  	return 0;
-@@ -2614,7 +2617,7 @@
+@@ -2633,7 +2636,7 @@
  
  static int hnat_qos_toggle_open(struct inode *inode, struct file *file)
  {
@@ -26,7 +26,7 @@ clients can avoid the broken read ABI on older installed modules.
  }
  
  void hnat_qos_shaper_ebl(u32 id, u32 enable)
-@@ -2749,10 +2752,20 @@
+@@ -2768,10 +2771,20 @@
  }
  
  static const struct file_operations hnat_qos_toggle_fops = {
@@ -47,7 +47,7 @@ clients can avoid the broken read ABI on older installed modules.
  	.release = single_release,
  };
  
-@@ -3255,6 +3268,8 @@
+@@ -3274,6 +3287,8 @@
  			    &hnat_mape_toggle_fops);
  	debugfs_create_file("qos_toggle", 0444, root, h,
  			    &hnat_qos_toggle_fops);

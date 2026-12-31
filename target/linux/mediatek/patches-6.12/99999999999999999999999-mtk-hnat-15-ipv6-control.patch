@@ -388,7 +388,7 @@ Subject: [PATCH] mediatek: apply IPv6 policy to PPE flow enables, binding and re
  	[12] = set_macvlan_support,
  };
  
-@@ -2062,61 +2072,32 @@
+@@ -2081,61 +2091,32 @@
  static ssize_t hnat_setting_write(struct file *file, const char __user *buffer,
  			   size_t count, loff_t *data)
  {
@@ -475,7 +475,7 @@ Subject: [PATCH] mediatek: apply IPv6 policy to PPE flow enables, binding and re
  }
  
  static const struct file_operations hnat_setting_fops = {
-@@ -2319,6 +2300,7 @@
+@@ -2338,6 +2319,7 @@
  		return -EFAULT;
  	}
  
@@ -483,7 +483,7 @@ Subject: [PATCH] mediatek: apply IPv6 policy to PPE flow enables, binding and re
  	for (i = 0; i < CFG_PPE_NUM; i++) {
  		ppe_cfg = readl(hnat_priv->ppe_base[i] + PPE_FLOW_CFG);
  
-@@ -2329,6 +2311,7 @@
+@@ -2348,6 +2330,7 @@
  
  		writel(ppe_cfg, hnat_priv->ppe_base[i] + PPE_FLOW_CFG);
  	}
@@ -491,7 +491,7 @@ Subject: [PATCH] mediatek: apply IPv6 policy to PPE flow enables, binding and re
  
  	return count;
  }
-@@ -2425,6 +2408,7 @@
+@@ -2444,6 +2427,7 @@
  		xlat_toggle = 0;
  	}
  
@@ -499,7 +499,7 @@ Subject: [PATCH] mediatek: apply IPv6 policy to PPE flow enables, binding and re
  	for (i = 0; i < CFG_PPE_NUM; i++) {
  		ppe_cfg = readl(hnat_priv->ppe_base[i] + PPE_FLOW_CFG);
  
-@@ -2435,6 +2419,7 @@
+@@ -2454,6 +2438,7 @@
  
  		writel(ppe_cfg, hnat_priv->ppe_base[i] + PPE_FLOW_CFG);
  	}
@@ -507,7 +507,7 @@ Subject: [PATCH] mediatek: apply IPv6 policy to PPE flow enables, binding and re
  
  	return len;
  }
-@@ -2891,31 +2876,6 @@
+@@ -2910,31 +2895,6 @@
  	return hash;
  }
  
@@ -539,7 +539,7 @@ Subject: [PATCH] mediatek: apply IPv6 policy to PPE flow enables, binding and re
  static void hnat_static_entry_help(void)
  {
  	pr_info("-------------------- Usage --------------------\n");
-@@ -2958,25 +2918,99 @@
+@@ -2977,25 +2937,99 @@
  	return single_open(file, hnat_static_entry_read, file->private_data);
  }
  
@@ -648,7 +648,7 @@ Subject: [PATCH] mediatek: apply IPv6 policy to PPE flow enables, binding and re
  
  	if (sscanf(buf, "%5d %8x", &hash, &entry.ipv4_hnapt.info_blk1) != 2) {
  		pr_info("Unknown input format!\n");
-@@ -3094,19 +3128,21 @@
+@@ -3113,19 +3147,21 @@
  		return -EFAULT;
  	}
  
@@ -683,7 +683,7 @@ Subject: [PATCH] mediatek: apply IPv6 policy to PPE flow enables, binding and re
  	}
  
  	if (hash == -1)
-@@ -3130,22 +3166,17 @@
+@@ -3149,22 +3185,17 @@
  	}
  #endif
  
@@ -717,7 +717,7 @@ Subject: [PATCH] mediatek: apply IPv6 policy to PPE flow enables, binding and re
  }
  
  static const struct file_operations hnat_static_fops = {
-@@ -3332,7 +3363,8 @@
+@@ -3351,7 +3382,8 @@
  			    &hnat_entry_fops);
  	debugfs_create_file("hnat_stats", 0444, root, h,
  			    &hnat_stats_fops);

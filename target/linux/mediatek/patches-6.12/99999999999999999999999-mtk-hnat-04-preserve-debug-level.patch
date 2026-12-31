@@ -7,7 +7,7 @@ Partial backport of mediatek/mtk-openwrt-feeds ea0e568e7a5b8d0ea309b6924cfbcf28c
 
 --- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
 +++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
-@@ -3143,7 +3143,6 @@ static ssize_t hnat_static_entry_write(struct file *file,
+@@ -3162,7 +3162,6 @@ static ssize_t hnat_static_entry_write(struct file *file,
  				 false, 0, NULL))
  		memcpy(foe, &entry, sizeof(entry));
  

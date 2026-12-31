@@ -391,7 +391,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  int whnat_adjust_nf_hooks(void);
 --- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
 +++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
-@@ -3217,6 +3217,13 @@
+@@ -3236,6 +3236,13 @@
  }
  DEFINE_SHOW_ATTRIBUTE(hnat_tunnel);
  
@@ -405,7 +405,7 @@ Signed-off-by: MedyMa <75345465+MedyMa@users.noreply.github.com>
  int hnat_init_debugfs(struct mtk_hnat *h)
  {
  	int ret = 0;
-@@ -3256,6 +3263,7 @@
+@@ -3275,6 +3282,7 @@
  	debugfs_create_file("all_entry", 0444, root, h, &hnat_debug_fops);
  	debugfs_create_file("accounting", 0444, root, h, &hnat_account_fops);
  	debugfs_create_file("tunnel_events", 0444, root, h, &hnat_tunnel_fops);

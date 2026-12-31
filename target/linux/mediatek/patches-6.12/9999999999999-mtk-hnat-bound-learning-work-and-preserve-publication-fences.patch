@@ -106,22 +106,23 @@ adding a second hardware counter reader.
  #include <linux/module.h>
  #include <linux/seq_file.h>
  #include <linux/ktime.h>
-+#include <linux/bitmap.h>
++#include <linux/build_bug.h>
 +#include <linux/hash.h>
 +#include <linux/jiffies.h>
  #include <linux/ip.h>
  #include <linux/ipv6.h>
  #include <linux/udp.h>
-@@ -33,6 +36,58 @@
+@@ -33,6 +36,60 @@
  static DEFINE_SPINLOCK(diag_lock);
  static struct hnat_diag_row diag_rows[HNAT_DIAG_ENTRIES];
  static bool diag_has_rows;
-+static unsigned long diag_active_until;
-+#define HNAT_DIAG_HINT_BITS 256
-+static DECLARE_BITMAP(diag_hint, HNAT_DIAG_HINT_BITS);
 +static bool flow_diagnostics = true;
 +module_param(flow_diagnostics, bool, 0644);
 +MODULE_PARM_DESC(flow_diagnostics, "Collect detailed tunnel decision history (default on)");
++static unsigned long diag_active_until;
++#define HNAT_DIAG_HINT_BITS 8
++static u8 diag_hint[1U << HNAT_DIAG_HINT_BITS];
++static_assert(HNAT_DIAG_ENTRIES < 256);
 +
 +static bool diag_rows_live(void)
 +{
@@ -136,30 +137,31 @@ adding a second hardware counter reader.
 +	if (!key->tracked)
 +		value ^= (__force u32)key->tuple.src.u3.ip ^
 +			 (__force u32)key->tuple.dst.u3.ip;
-+	return hash_32(value, 8);
++	return hash_32(value, HNAT_DIAG_HINT_BITS);
 +}
 +
-+/* A hint is never an identity/ownership decision. False positives are
-+ * resolved under diag_lock with the complete key. Rebuild native words
-+ * without a transient zero bitmap, so retained rows keep their hints.
++/* Count colliding rows under diag_lock. Replacing a row needs no second
++ * sweep, and a retained key never loses its hint. Readers still require
++ * a full key match under the lock before updating a diagnostic row.
 + */
-+static void diag_hint_rebuild(void)
++static void diag_hint_replace(const struct hnat_diag_row *old,
++			      const struct hnat_diag_key *key)
 +{
-+	DECLARE_BITMAP(next, HNAT_DIAG_HINT_BITS) = {};
-+	unsigned int i;
++	unsigned int idx = diag_hint_index(key);
 +
-+	for (i = 0; i < HNAT_DIAG_ENTRIES; i++)
-+		if (diag_rows[i].used)
-+			__set_bit(diag_hint_index(&diag_rows[i].key), next);
-+	for (i = 0; i < ARRAY_SIZE(diag_hint); i++)
-+		WRITE_ONCE(diag_hint[i], next[i]);
++	if (old->used) {
++		unsigned int prev = diag_hint_index(&old->key);
++
++		if (prev == idx)
++			return;
++		WRITE_ONCE(diag_hint[prev], diag_hint[prev] - 1);
++	}
++	WRITE_ONCE(diag_hint[idx], diag_hint[idx] + 1);
 +}
 +
 +static bool diag_hint_matches(const struct hnat_diag_key *key)
 +{
-+	unsigned int bit = diag_hint_index(key);
-+
-+	return READ_ONCE(diag_hint[BIT_WORD(bit)]) & BIT_MASK(bit);
++	return READ_ONCE(diag_hint[diag_hint_index(key)]) != 0;
 +}
 +
 +static void diag_touch(struct hnat_diag_row *row)
@@ -171,15 +173,15 @@ adding a second hardware counter reader.
  static const char *const reasons[] = {
  	"eligible", "parameters", "sync_pending", "npu_not_ready", "security_policy",
  	"invalid_metadata", "unsupported_protocol", "parameter_error", "no_tunnel",
-@@ -115,6 +170,7 @@
+@@ -110,6 +167,7 @@
+ 	}
+ 	if (!create)
+ 		return NULL;
++	diag_hint_replace(oldest, key);
+ 	memset(oldest, 0, sizeof(*oldest));
+ 	oldest->key = *key;
  	oldest->tunnel = oldest->classifier = -1;
- 	oldest->candidate_ppe = oldest->candidate_slot = -1;
- 	oldest->used = true;
-+	diag_hint_rebuild();
- 	WRITE_ONCE(diag_has_rows, true);
- 	return oldest;
- }
-@@ -169,7 +225,8 @@
+@@ -169,7 +227,8 @@
  	bool candidate, metadata;
  	int ppe = -1, slot = -1;
  
@@ -189,7 +191,7 @@ adding a second hardware counter reader.
  		return;
  	metadata = IS_SPACE_AVAILABLE_HEAD(skb) && is_magic_tag_valid(skb);
  	if (metadata) {
-@@ -186,15 +243,15 @@
+@@ -186,15 +245,15 @@
  		}
  	}
  	candidate = path || tunnel >= 0 || tunnel_candidate(skb);
@@ -209,7 +211,7 @@ adding a second hardware counter reader.
  		r->reason = reason;
  		r->error = error;
  		/* Metadata is a candidate location only; it never validates an owner. */
-@@ -231,15 +288,19 @@
+@@ -231,15 +290,19 @@
  	unsigned long flags;
  	bool candidate;
  
@@ -232,7 +234,7 @@ adding a second hardware counter reader.
  		r->ppe = ppe;
  		r->slot = slot;
  		r->foe_generation = generation;
-@@ -271,7 +332,8 @@
+@@ -280,7 +343,8 @@
  	struct hnat_diag_row *row;
  	unsigned long flags;
  
@@ -242,7 +244,7 @@ adding a second hardware counter reader.
  		return;
  	diag_ct_key(&key, ct, info);
  	spin_lock_irqsave(&diag_lock, flags);
-@@ -287,7 +349,7 @@
+@@ -296,7 +360,7 @@
  	row->tunnel = tunnel;
  	row->tunnel_generation = generation;
  	row->paths |= path & 3;
@@ -251,7 +253,7 @@ adding a second hardware counter reader.
  	spin_unlock_irqrestore(&diag_lock, flags);
  }
  
-@@ -299,13 +361,14 @@
+@@ -308,13 +372,14 @@
  	struct hnat_diag_row *row;
  	unsigned long flags;
  
@@ -268,7 +270,7 @@ adding a second hardware counter reader.
  	row->reason = reason;
  	row->error = error;
  	row->paths |= path & 3;
-@@ -324,12 +387,15 @@
+@@ -333,12 +398,15 @@
  	int i;
  
  	seq_printf(s, "{\"schema\":1,\"source\":\"hnat_owner_ledger\",\"max_entries\":32,"
@@ -286,11 +288,12 @@ adding a second hardware counter reader.
  			continue;
  		memset(&sample, 0, sizeof(sample));
  		/* Drop the diagnostic lock before taking the owner-ledger lock. */
-@@ -388,6 +454,8 @@
+@@ -402,6 +470,9 @@
  
  	spin_lock_irqsave(&diag_lock, flags);
  	memset(diag_rows, 0, sizeof(diag_rows));
-+	bitmap_zero(diag_hint, HNAT_DIAG_HINT_BITS);
++	for (unsigned int i = 0; i < ARRAY_SIZE(diag_hint); i++)
++		WRITE_ONCE(diag_hint[i], 0);
 +	WRITE_ONCE(diag_active_until, 0);
  	WRITE_ONCE(diag_has_rows, false);
  	spin_unlock_irqrestore(&diag_lock, flags);

@@ -195,7 +195,7 @@
  #endif
 --- a/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
 +++ b/drivers/net/ethernet/mediatek/mtk_hnat/hnat_debugfs.c
-@@ -3317,4 +3317,5 @@
+@@ -3336,4 +3336,5 @@
  
  	debugfs_create_file("all_entry", 0444, root, h, &hnat_debug_fops);
 +	debugfs_create_file("flow_deltas", 0400, root, h, &hnat_delta_fops);
