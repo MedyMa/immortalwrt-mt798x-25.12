@@ -1356,9 +1356,9 @@ end:
 	 */
 	if (ret && recovering)
 		return -EINPROGRESS;
-	/* The ordinary attach path has no recovery worker. */
-	if (ret)
-		warp_ring_exit(priv_data);
+	/* HWIFI retains PCI queues and shared tokens until stop succeeds. */
+	if (ret && warp_ring_exit_checked(priv_data))
+		return -EINPROGRESS;
 #endif
 	return ret;
 }
@@ -1382,8 +1382,8 @@ EXPORT_SYMBOL(warp_ring_init_ser);
 /*
 *
 */
-void
-warp_ring_exit(void *priv_data)
+int
+warp_ring_exit_checked(void *priv_data)
 {
 #ifdef WED_INTER_AGENT_SUPPORT
 	struct warp_entry *warp;
@@ -1393,7 +1393,7 @@ warp_ring_exit(void *priv_data)
 	struct wdma_entry *wdma;
 
 	if (check_and_update_warp(&warp, &wed, &wdma, &wifi, priv_data) == false)
-		goto end;
+		return -ENODEV;
 
 
 
@@ -1405,7 +1405,10 @@ warp_ring_exit(void *priv_data)
 	warp_eint_ctrl_hw(wed, false);
 	warp_int_ctrl_hw(wed, wifi, wdma, ALL_INT_AGENT,
 			false, bus->pcie_ints_offset, warp->idx);
-	warp_reset_hw(wed, WARP_RESET_INTERFACE);
+	if (warp_reset_hw(wed, WARP_RESET_INTERFACE)) {
+		warp_dbg(WARP_DBG_ERR, "WED%u stop incomplete, retaining rings\n", warp->idx);
+		return -EBUSY;
+	}
 
 #ifdef WED_HIF_TXD_SUPPORT
 	hif_txd_exit(wed);
@@ -1429,8 +1432,13 @@ warp_ring_exit(void *priv_data)
 #endif /* WED_DYNAMIC_RXBM_SUPPORT */
 #endif /* WED_RX_D_SUPPORT */
 #endif /* WED_INTER_AGENT_SUPPORT */
-end:
-	return;
+	return 0;
+}
+EXPORT_SYMBOL(warp_ring_exit_checked);
+
+void warp_ring_exit(void *priv_data)
+{
+	warp_ring_exit_checked(priv_data);
 }
 EXPORT_SYMBOL(warp_ring_exit);
 
